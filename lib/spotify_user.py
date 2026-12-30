@@ -177,6 +177,19 @@ class SpotifyUser:
         except OSError as e:
             logger.error("Failed to record token issue date for %s: %s", self.name, e)
 
+    def pick_up_reauth(self) -> None:
+        """
+        Notices when `make reauth`, which runs as a separate process, has
+        stored a new grant, and switches this running clock over to it.
+        """
+        obtained_at = self._load_token_obtained_at()
+        if obtained_at is None or obtained_at == self.token_obtained_at:
+            return
+        logger.info("New Spotify authorization found for %s", self.name)
+        self.token_obtained_at = obtained_at
+        self.needs_reauth = False
+        self.update_spotipy_token()
+
     def days_until_reauth_required(self) -> Optional[int]:
         """
         Days left on the refresh token's 180-day lifetime, or None if the
@@ -314,6 +327,9 @@ class SpotifyUser:
                 track_image_link: link to the track image
                 album_name: name of the album
         """
+        if not self.sp and not self.needs_reauth:
+            # Startup couldn't get a token, e.g. booted before Wi-Fi was up
+            self.update_spotipy_token()
         if not self.sp:
             logger.error("%s's SpotipyObject Never Created", self.name)
             return "Not Available", "Failed to get Spotify Data", "", "Failed", "Failed", None, "Failed"
@@ -349,6 +365,8 @@ class SpotifyUser:
         if not self.sp:
             return _FETCH_FAILED
         self._ensure_fresh_token()
+        if self.needs_reauth:
+            return _FETCH_FAILED
         spotify_logger.disabled = True
         try:
             if not self._network_ok:

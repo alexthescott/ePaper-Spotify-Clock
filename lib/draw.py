@@ -1,9 +1,10 @@
 import os
+import unicodedata
 from time import time
 from datetime import datetime as dt
 from typing import List, Optional, Tuple
 
-from PIL import Image, ImageFont, ImageDraw, ImageMath
+from PIL import Image, ImageFont, ImageDraw, ImageOps
 
 from lib.clock_logging import logger
 from lib.display_settings import display_settings
@@ -82,7 +83,9 @@ class Draw:
             for size in font_sizes:
                 font_attribute = f'DSfnt{size}' if "bios" in font_file.lower() else f'helveti{size}'
                 try:
-                    setattr(self, font_attribute, ImageFont.truetype(f'ePaperFonts/{font_file}', size))
+                    # Basic layout keeps letters on whole pixels. Some Pillow builds default
+                    # to Raqm, which spaces these pixel fonts by fractions of one.
+                    setattr(self, font_attribute, ImageFont.truetype(f'ePaperFonts/{font_file}', size, layout_engine=ImageFont.Layout.BASIC))
                 except OSError as e:
                     logger.error("Failed to load font ePaperFonts/%s: %s", font_file, e)
                     raise
@@ -227,16 +230,12 @@ class Draw:
         Returns:
             int: The width of the text.
         """
-        size_dict = {
-            2: (self.lf_dict, 25),
-            1: (self.mf_dict, 12),
-            0: (self.sf_dict, 6)
-        }
-
-        char_dict, default_value = size_dict.get(size)
-        if char_dict is None:
-            raise ValueError(f"Invalid size: {size}")
-        return sum(int(char_dict.get(c, default_value)) for c in text)
+        widths, font = {
+            2: (self.lf_dict, self.DSfnt64),
+            1: (self.mf_dict, self.DSfnt32),
+            0: (self.sf_dict, self.DSfnt16),
+        }[size]
+        return sum(int(widths[c]) if c in widths else round(font.getlength(c)) for c in text)
 
     def format_x_word(self, text_size_list: List[int], text_list: List[str], size: int) -> List[str]:
         """
@@ -277,46 +276,53 @@ class Draw:
 
     def hyphenate_words(self, word: str, size: int) -> List[str]:
         """
-        Return a list of 'spliced' word segments to fit exact width dimensions.
+        Split a word that is too wide for the column into pieces that fit.
+
+        Pieces end in a hyphen, except where the break touches a Chinese,
+        Japanese or Korean character: those scripts wrap without one.
 
         Parameters:
             word: our string to hyphenate
             size: {0, 1, 2} to denote DS font sizes {16, 32, 64}
-
-        Returns:
-            new text_list: a list of split strs from our word
         """
-        temp_text_list = []
-        phrase_width, floor_index = 0, 0
-        max_width = 177  # Widest width we will allow as we build char by char
+        max_width = 177  # leaves room for the hyphen
+        pieces, piece, piece_width = [], "", 0
+        for c in word:
+            char_width = self.get_text_width(c, size)
+            if piece and piece_width + char_width >= max_width:
+                hyphen = "" if self._is_cjk(piece[-1]) or self._is_cjk(c) else "-"
+                pieces.append(piece + hyphen)
+                piece, piece_width = "", 0
+            piece += c
+            piece_width += char_width
+        return pieces + [piece]
 
-        size_dict = {
-            1: self.mf_dict,
-            0: self.sf_dict
-        }
+    @staticmethod
+    def _is_cjk(c: str) -> bool:
+        return "\u2e80" <= c <= "\ud7ff" or "\uf900" <= c <= "\ufaff" or "\uff00" <= c <= "\uffef"
 
-        char_dict = size_dict.get(size)
-        if char_dict is None:
-            raise ValueError(f"Invalid size: {size}")
+    def wrap_text(self, text: str, size: int) -> List[str]:
+        """
+        Wrap text into lines that fit the column, splitting only the words
+        that are too wide to fit on a line of their own.
+        """
+        lines, pending = [], []
 
-        default_value = 12 if size == 1 else 25
+        def flush() -> None:
+            if pending:
+                widths = [self.get_text_width(word, size) for word in pending]
+                lines.extend(self.format_x_word(widths, pending, size))
 
-        # Iterate over every character in the word
-        for i, c in enumerate(word):
-            char_size = int(char_dict.get(c, default_value))
-
-            # Our last character
-            if len(word) - 1 == i:
-                temp_text_list.append(word[floor_index:i + 1])
-            # We can add more characters to our split string
-            elif phrase_width + char_size < max_width:
-                phrase_width += char_size
-            # Attach hyphen and start building new split string
-            else:
-                temp_text_list.append(word[floor_index:i] + "-")
-                floor_index, phrase_width = i, char_size
-
-        return temp_text_list
+        for word in text.split(" "):
+            if self.can_full_words_fit([self.get_text_width(word, size)]):
+                pending.append(word)
+                continue
+            flush()
+            *full_lines, rest = self.hyphenate_words(word, size)
+            lines.extend(full_lines)
+            pending = [rest]  # the next words can share the last piece's line
+        flush()
+        return lines
 
     def can_full_words_fit(self, text_size_list: List[int]) -> bool:
         """
@@ -400,12 +406,11 @@ class Draw:
         album_name_x = 253 if self.ds.album_art_right_side else 53
         album_name_y = 10
         max_album_width = 126
-        default_char_width = 23
         album_width, formatted_album_name = 0, ""
 
         # make sure we don't run past context width requirements
-        for c in album_name:
-            char_width = int(self.mf_dict.get(c, default_char_width))
+        for c in unicodedata.normalize('NFC', album_name):
+            char_width = self.get_text_width(c, 1)
             if album_width + char_width < max_album_width:
                 album_width += char_width
                 formatted_album_name += c
@@ -481,11 +486,10 @@ class Draw:
 
         context_width, temp_context = 0, ""
         max_context_width = 168
-        default_char_width = 6
 
         # make sure we don't run past context width requirements
-        for c in context_text:
-            char_width = int(self.sf_dict.get(c, default_char_width))
+        for c in unicodedata.normalize('NFC', context_text):
+            char_width = self.get_text_width(c, 0)
             if context_width + char_width < max_context_width:
                 context_width += char_width
                 temp_context += c
@@ -550,7 +554,7 @@ class Draw:
             return
 
         if dark_mode:
-            self.album_image = ImageMath.eval('255-(a)', a=self.album_image.convert('L'))
+            self.album_image = ImageOps.invert(self.album_image.convert('L'))
 
         self.image_obj.paste(self.album_image, pos)
 
@@ -736,6 +740,7 @@ class Draw:
         Returns:
         tuple: A tuple containing the number of lines the track name was split into and the height of the text.
         """
+        track_name = unicodedata.normalize('NFC', track_name)
         track_name_split = track_name.split(" ")
         track_name_size = list(map(self.get_text_width, track_name_split, [2] * len(track_name_split)))
         track_lines = self.format_x_word(track_name_size, track_name_split, 2)
@@ -749,28 +754,16 @@ class Draw:
             return len(track_lines), 55
 
         # Medium Text Format Check
-        track_name_split = track_name.split(" ") if len(track_name.split(" ")) > 1 else [track_name]
-        track_name_size = list(map(self.get_text_width, track_name_split, [1] * len(track_name_split)))
-        track_lines = self.format_x_word(track_name_size, track_name_split, 1)
-        track_size = list(map(self.get_text_width, track_lines, [1] * len(track_lines)))
-
-        if sum(track_size) <= 945:
-            if not self.can_full_words_fit(track_size):
-                track_lines = self.hyphenate_words(str(track_name_split)[2:-2], 1)
+        track_lines = self.wrap_text(track_name, 1)
+        if sum(self.get_text_width(line, 1) for line in track_lines) <= 945:
             for line in track_lines:
                 self.image_draw.text((track_x, track_y), line, font=self.DSfnt32)
                 track_y += 26
             return len(track_lines), 26
 
-        # Small Text Format Check
-        track_name_split = track_name.split(" ") if len(track_name.split(" ")) > 1 else [track_name]
-        track_name_size = list(map(self.get_text_width, track_name_split, [0] * len(track_name_split)))
-        track_lines = self.format_x_word(track_name_size, track_name_split, 0)
-        track_size = list(map(self.get_text_width, track_lines, [1] * len(track_name_split)))
+        # Small Text Format
+        track_lines = self.wrap_text(track_name, 0)
         track_y += 5
-
-        if not self.can_full_words_fit(track_name_size):
-            track_lines = self.hyphenate_words(str(track_name_split)[2:-2], 1)
         for line in track_lines:
             self.image_draw.text((track_x, track_y), line, font=self.DSfnt16)
             track_y += 12
@@ -789,6 +782,7 @@ class Draw:
         artist_x (int): The x-coordinate where the artist name should be drawn.
         artist_y (int): The y-coordinate where the artist name should be drawn.
         """
+        artist_name = unicodedata.normalize('NFC', artist_name)
         # Large Text Format Check
         l_artist_split = artist_name.split(" ")
         l_artist_size = list(map(self.get_text_width, l_artist_split, [2] * len(l_artist_split)))
@@ -802,27 +796,17 @@ class Draw:
                 return
 
         # Medium Text Format Check
-        m_artist_split = artist_name.split(" ") if len(artist_name.split(" ")) > 1 else [artist_name]
-        m_title_size = list(map(self.get_text_width, m_artist_split, [1] * len(m_artist_split)))
-        artist_lines = self.format_x_word(m_title_size, m_artist_split, 1)
-        artist_size = list(map(self.get_text_width, artist_lines, [1] * len(m_artist_split))) 
-        if sum(artist_size) <= 760 and track_line_count + len(artist_lines) <= 6:
+        artist_lines = self.wrap_text(artist_name, 1)
+        if sum(self.get_text_width(line, 1) for line in artist_lines) <= 760 and track_line_count + len(artist_lines) <= 6:
             artist_y -= (25 * len(artist_lines))  # y nudge to fit bottom constraint
-            if not self.can_full_words_fit(m_title_size):
-                artist_lines = self.hyphenate_words(str(m_artist_split)[2:-2], 1)
             for line in artist_lines:
                 self.image_draw.text((artist_x, artist_y), line, font=self.DSfnt32)
                 artist_y += 26
             return
 
-        # Small Text Format Check
-        s_artist_split = artist_name.split(" ") if len(artist_name.split(" ")) > 1 else [artist_name]
-        s_artist_size = list(map(self.get_text_width, s_artist_split, [0] * len(s_artist_split)))
-        artist_lines = self.format_x_word(s_artist_size, s_artist_split, 0)
-        artist_size = list(map(self.get_text_width, artist_lines, [0] * len(s_artist_split)))
+        # Small Text Format
+        artist_lines = self.wrap_text(artist_name, 0)
         artist_y -= (12 * len(artist_lines))  # y nudge to fit bottom constraint
-        if not self.can_full_words_fit(s_artist_size):
-            artist_lines = self.hyphenate_words(str(s_artist_split)[2:-2], 1)
         for line in artist_lines:
             self.image_draw.text((artist_x, artist_y), line, font=self.DSfnt16)
             artist_y += 12
@@ -850,12 +834,10 @@ class Draw:
         Returns:
         bool: True if the dithering was successful, False otherwise.
         """
-        resize_paths = [os.path.join(self.dir_path, f'{main_image_name}_thumbnail.PNG')]
-        dither_paths = [os.path.join(self.dir_path, f'{main_image_name}_thumbnail_dither.PNG')]
-
-        if not self.weather_mode:
-            resize_paths.append(os.path.join(self.dir_path, f'{main_image_name}_resize.PNG'))
-            dither_paths.append(os.path.join(self.dir_path, f'{main_image_name}_dither.PNG'))
+        # Always do both sizes: weather mode can start or end without the album
+        # changing, and the other size would otherwise still show older art.
+        resize_paths = [os.path.join(self.dir_path, f'{main_image_name}_{size}.PNG') for size in ('thumbnail', 'resize')]
+        dither_paths = [os.path.join(self.dir_path, f'{main_image_name}_{size}.PNG') for size in ('thumbnail_dither', 'dither')]
 
         for resize_path, dither_path in zip(resize_paths, dither_paths):
             if not os.path.exists(resize_path):
@@ -879,7 +861,7 @@ class Draw:
         """
         Used in clock.py to invert the entire image for sunset dark mode
         """
-        self.image_obj.paste(ImageMath.eval('255-(a)', a=self.image_obj), (0, 0))
+        self.image_obj.paste(ImageOps.invert(self.image_obj), (0, 0))
 
 
     def get_image_obj(self) -> Image:

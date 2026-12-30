@@ -38,14 +38,29 @@ class Weather():
         self.local_weather_forecast_json = None
         self.one_call_json = None
         self.url_units = "units=metric" if self.ds.metric_units else "units=imperial"
-        self.ow_current_url = "http://api.openweathermap.org/data/2.5/weather?"
+        self.ow_current_url = "https://api.openweathermap.org/data/2.5/weather?"
         self.ow_one_call_url = "https://api.openweathermap.org/data/3.0/onecall?"
-        self.ow_forecast_url = "http://api.openweathermap.org/data/2.5/forecast?"
-        self.ow_geocoding_url = "http://api.openweathermap.org/geo/1.0/zip?"
+        self.ow_forecast_url = "https://api.openweathermap.org/data/2.5/forecast?"
+        self.ow_geocoding_url = "https://api.openweathermap.org/geo/1.0/zip?"
         self.load_credentials()
-        self.zipcode = self.get_zip_from_ip() if not self.ds.zip_code else self.ds.zip_code  # zipcode of the current location via ip, if not manually set
-        self.lat_long = self.get_lat_long()  # lat and long of the current location via zipcode
+        self.zipcode = self.ds.zip_code
+        self.lat_long = (None, None)
+        self.locate()
 
+    def locate(self) -> bool:
+        """
+        Looks up whatever part of the location is still unknown. Called again
+        on each weather refresh, so booting without a network isn't permanent.
+        """
+        if self.zipcode is None:
+            self.zipcode = self.get_zip_from_ip()  # not set manually, so guess from our ip
+        if None in self.lat_long:
+            self.lat_long = self.get_lat_long()
+        return None not in self.lat_long
+
+    def _redact(self, error: Exception) -> str:
+        """ requests puts the full URL, API key included, in its error messages """
+        return str(error).replace(self.ow_key, "<ow_key>")
 
     def load_credentials(self) -> NoReturn:
         """
@@ -102,7 +117,7 @@ class Weather():
             if 'lat' in data and 'lon' in data:
                 return data['lat'], data['lon']
         except (requests.exceptions.RequestException, requests.exceptions.ConnectionError) as e:
-            logger.error("Failed to get lat/long from %s: %s", self.ow_geocoding_url, e)
+            logger.error("Failed to get lat/long from %s: %s", self.ow_geocoding_url, self._redact(e))
         return None, None
 
     def set_one_call_json(self) -> bool:
@@ -136,7 +151,7 @@ class Weather():
             one_call_response = requests.get(one_call_url_request, timeout=20)
             one_call_response.raise_for_status()
         except (requests.exceptions.RequestException, requests.exceptions.ConnectionError) as e:
-            logger.error("Failed to establish a new connection: %s", e)
+            logger.error("OpenWeather request failed: %s", self._redact(e))
             # Check/Load JSON data from if one_call_response.json exists
             if one_call_json_is_cached:
                 creation_time = datetime.fromtimestamp(os.path.getctime(file_path))
@@ -166,7 +181,7 @@ class Weather():
             local_weather_response = requests.get(local_weather_url_request, timeout=20)
             local_weather_response.raise_for_status()
         except (requests.exceptions.RequestException, requests.exceptions.ConnectionError) as e:
-            logger.error("Failed to establish a new connection: %s", e)
+            logger.error("OpenWeather request failed: %s", self._redact(e))
             return False
 
         self.local_weather_json = local_weather_response.json()
@@ -194,7 +209,7 @@ class Weather():
             local_weather_forecast_response = requests.get(local_weather_forecast_request, timeout=20)
             local_weather_forecast_response.raise_for_status()
         except (requests.exceptions.RequestException, requests.exceptions.ConnectionError) as e:
-            logger.error("Failed to establish a new connection: %s", e)
+            logger.error("OpenWeather request failed: %s", self._redact(e))
             if os.path.exists(file_path):
                 with open(file_path, 'r', encoding='utf-8') as f:
                     self.local_weather_forecast_json = json.load(f)
@@ -238,7 +253,7 @@ class Weather():
             https://en.wikipedia.org/wiki/Metric_Conversion_Act
             https://www.geographyrealm.com/the-only-metric-highway-in-the-united-states/
         """
-        if self.zipcode is None or self.lat_long[0] is None or self.lat_long[1] is None:
+        if not self.locate():
             return "NA", "NA", "NA"
         
         if not self.set_local_weather_json():

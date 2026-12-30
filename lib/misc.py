@@ -26,7 +26,9 @@ class Misc():
         os.makedirs("cache", exist_ok=True)
         os.makedirs("cache/album_art", exist_ok=True)
         try:
-            img_data = requests.get(track_image_link, timeout=25).content
+            response = requests.get(track_image_link, timeout=25)
+            response.raise_for_status()
+            img_data = response.content
         except requests.exceptions.RequestException as e:
             logger.error("Failed to get %s: %s", track_image_link, e)
             return False

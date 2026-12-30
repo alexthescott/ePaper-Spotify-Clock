@@ -16,7 +16,7 @@ else
 PIP_V :=
 endif
 
-.PHONY: setup venv deps system-deps waveshare configs systemd local-test reauth clean list
+.PHONY: setup venv deps system-deps waveshare configs systemd local-test test reauth clean list
 
 # Lists all targets (derived from .PHONY, so keep that list current).
 list:
@@ -101,6 +101,11 @@ endif
 # Renders one frame locally (no EPD hardware required) for dev/testing.
 local-test: deps
 	$(PYTHON) main.py --local
+
+# Runs the test suite. Needs no display, network or real credentials.
+test: venv
+	$(PIP) install $(PIP_V) -r requirements-dev.txt
+	$(PYTHON) -m pytest tests
 
 # Re-authorizes Spotify once the refresh token expires (Spotify caps these at
 # 180 days). Starts a loopback-only callback server — see the README's

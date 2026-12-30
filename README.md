@@ -26,7 +26,15 @@ python3 main.py -v 		# enable STDOUT logging
 ```
 
 ### 🔒 Security Note
-`config/keys.json` holds your Spotify client secrets and OpenWeatherMap key — never commit it. It's listed in `.gitignore`, and `make setup` only ever populates it from the empty `config/keys.json.example` template, never with real values.
+`config/keys.json` holds your Spotify client secrets and OpenWeatherMap key — never commit it. It's untracked and listed in `.gitignore`; `make setup` creates it from the empty `config/keys.json.example` template. If the clock ever needs a new key, add the empty field to `keys.json.example`.
+
+**Updating a clone from when `config/keys.json` was tracked:** git will refuse the pull, or delete the file, so move your keys aside first:
+```bash
+cp config/keys.json ~/keys.json.bak
+git checkout -- config/keys.json
+git pull
+cp ~/keys.json.bak config/keys.json
+```
 
 If you're picking up this repo from a clone/fork made before this note was added: check whether `config/keys.json` is tracked in git history (`git log --all -- config/keys.json`). If it is, treat any credentials that were ever committed as compromised — regenerate the Spotify app secret at the [Spotify Dashboard](https://developer.spotify.com/dashboard) and the key at [OpenWeatherMap](https://home.openweathermap.org/api_keys), then `git rm --cached config/keys.json` so it stops being tracked going forward.
 
@@ -58,8 +66,12 @@ If you're picking up this repo from a clone/fork made before this note was added
 	systemctl status epaper-clock
 	journalctl -u epaper-clock -f
 	```
-	(App-level logs also live in `cache/clock.log`, independent of `journalctl`.)
+	(The same logs are also kept in `cache/clock.log`.)
 - For local development/testing without ePaper hardware: `make local-test` (equivalent to `python3 main.py --local`), which renders to `test_output/clock_output.png` via the automatic hardware-unavailable fallback.
+- To run the tests: `make test`. They need no display, network or real credentials.
+
+### 🔤 Fonts
+`ePaperFonts/Nintendo-DS-BIOS.ttf` includes extra glyphs (accented Latin, Cyrillic, Japanese, Korean) from [Galmuri9](https://github.com/quiple/galmuri), used under the SIL Open Font License (`ePaperFonts/Galmuri-LICENSE.txt`). `tools/extend_font.py` is the script that added them.
 
 ### 🔁 Re-authorizing Spotify
 Spotify caps refresh tokens at **180 days from the moment you originally authorized the app** — refreshing the access token (which the clock does automatically every hour) does *not* reset that clock. When it expires, Spotify's API starts returning `invalid_grant`; the clock detects this, stops hammering the token endpoint, and logs that re-authorization is needed (`cache/clock.log`). Nothing about the credentials themselves is wrong — you just need to redo the login/consent step.

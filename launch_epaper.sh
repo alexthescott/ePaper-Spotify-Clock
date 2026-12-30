@@ -1,7 +1,7 @@
 #!/bin/bash
 # launch_epaper.sh
 # Single-shot runner for main.py, intended to be invoked by systemd
-# (systemd's Restart=on-failure/RestartSec= owns the retry loop).
+# (systemd's Restart=/RestartSec= owns the retry loop).
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
 
 # Prefer the venv's python (has spotipy/Pillow/etc installed by `make setup`);
@@ -28,7 +28,7 @@ while (( "$#" )); do
     clock=1
     shift
     ;;
-  --local_run)
+  --local | --local_run)
     local_run=1
     shift
     ;;

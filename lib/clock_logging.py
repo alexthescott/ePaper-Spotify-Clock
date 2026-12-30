@@ -1,7 +1,6 @@
 import os
 import logging
 from logging.handlers import RotatingFileHandler
-from lib.arg_parser import args
 
 
 class DedupFilter(logging.Filter):
@@ -34,8 +33,6 @@ class ClockLogger:
         os.makedirs("cache", exist_ok=True)
 
         self.setup_file_handler()
-        if args.v:
-            self.setup_console_handler()
 
     def setup_file_handler(self):
         """
@@ -62,4 +59,6 @@ class ClockLogger:
         c_handler.setFormatter(c_format)
         self.logger.addHandler(c_handler)
 
-logger = ClockLogger().logger
+_clock_logger = ClockLogger()
+logger = _clock_logger.logger
+enable_console_logging = _clock_logger.setup_console_handler

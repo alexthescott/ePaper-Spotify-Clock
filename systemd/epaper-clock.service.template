@@ -7,11 +7,9 @@ Wants=network-online.target
 Type=simple
 User=__USER__
 WorkingDirectory=__REPO_DIR__
-ExecStart=__REPO_DIR__/launch_epaper.sh --clock
+ExecStart=__REPO_DIR__/launch_epaper.sh --clock -v
 Restart=always
 RestartSec=30
-StandardOutput=append:__REPO_DIR__/cache/systemd.log
-StandardError=append:__REPO_DIR__/cache/systemd.log
 
 [Install]
 WantedBy=multi-user.target

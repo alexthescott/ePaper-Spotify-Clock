@@ -1,12 +1,11 @@
-import json
+import logging
 import os
 import re
 import shutil
-import sys
 import threading
 from time import time, sleep
 from datetime import timedelta, datetime as dt
-from typing import NoReturn, Optional, Tuple
+from typing import Callable, NoReturn, Optional, Tuple
 
 from lib.display_settings import DisplaySettings, display_settings
 from lib.draw import Draw
@@ -18,6 +17,10 @@ from lib.clock_logging import logger
 # How many days out from a refresh token's 180-day expiry to start showing
 # the on-screen reauth warning (see SpotifyUser.days_until_reauth_required).
 REAUTH_WARNING_DAYS = 14
+
+# A healthy init or full refresh takes a few seconds, even on a Pi Zero.
+EPD_INIT_TIMEOUT = 45
+EPD_DRAW_TIMEOUT = 120
 
 class Clock:
     """
@@ -132,6 +135,42 @@ class Clock:
             except Exception as cleanup_err:
                 logger.error("Failed to clean up EPD GPIO/SPI after failed init: %s", cleanup_err)
 
+    def run_epd(self, action: Callable[[], None], timeout: float) -> None:
+        """
+        Runs a display call, killing the process if it hangs so systemd can
+        restart it. The driver waits on the BUSY pin with no timeout of its own.
+
+        os._exit is deliberate: sys.exit would run cleanup that can block on
+        the same stuck hardware. Errors from the call are re-raised here.
+        """
+        errors = []
+
+        def target() -> None:
+            try:
+                action()
+            except Exception as e:
+                errors.append(e)
+
+        thread = threading.Thread(target=target, daemon=True)
+        thread.start()
+        thread.join(timeout)
+        if thread.is_alive():
+            logger.critical("Display did not respond within %s seconds, exiting so systemd can restart us", timeout)
+            logging.shutdown()
+            os._exit(1)
+        if errors:
+            raise errors[0]
+
+    def draw_to_epd(self) -> None:
+        """
+        Pushes the current image to the display.
+        """
+        image = self.image_obj.get_image_obj()
+        if self.ds.four_gray_scale:
+            self.epd.display_4Gray(self.epd.getbuffer_4Gray(image))
+        else:
+            self.epd.display(self.epd.getbuffer(image))
+
     def tick_tock(self):
         """
         Main loop for the clock functionality.
@@ -139,7 +178,7 @@ class Clock:
 
         The loop body is wrapped in try/except so a single bad iteration logs and sleeps
         instead of crashing the process and forcing launch_epaper.sh to restart it.
-        SystemExit (e.g. EPD init failure) and BaseException are deliberately not caught.
+        A display that hangs still ends the process (see run_epd).
         """
         while True:
             try:
@@ -154,7 +193,8 @@ class Clock:
                 # systemd's restart cadence and keeps clock.log readable.
                 if 2 <= c_hour <= 5:
                     if self.did_epd_init:
-                        self.epd.sleep()
+                        if not self.local_run:
+                            self.run_epd(self.epd.sleep, EPD_DRAW_TIMEOUT)
                         self.did_epd_init = False
                         logger.info("epd.sleep()....")
                     while 2 <= int(dt.now().strftime("%-H")) <= 5:
@@ -163,16 +203,9 @@ class Clock:
                     continue
                 elif not self.did_epd_init:
                     if not self.local_run:
-                        # try initing the EPD for a total of 45 seconds
                         self.epd_init_success = False
-                        thread = threading.Thread(target=self.init_epd)
-                        thread.start()
-                        thread.join(45)
-                        if thread.is_alive():
-                            logger.error("Failed to init EPD in 45 seconds")
-                            print("Failed to initialize EPD within 45 seconds, exiting program.", file=sys.stdout)
-                            sys.exit(1)
-                        elif not self.epd_init_success:
+                        self.run_epd(self.init_epd, EPD_INIT_TIMEOUT)
+                        if not self.epd_init_success:
                             logger.error("EPD init failed, retrying next loop")
                             sleep(30)
                             continue
@@ -181,7 +214,7 @@ class Clock:
                     self.did_epd_init = True
 
                 self.image_obj.clear_image()
-                if self.weather_info is None or self.weather_refresh_loop_count >= self.loops_until_weather_refresh:
+                if self.weather_info is None or self.weather_info[0] == "NA" or self.weather_refresh_loop_count >= self.loops_until_weather_refresh:
                     self.set_weather()
                     self.set_sunset_info()
                     if self.ds.detailed_weather_forecast and self.draw_detailed_weather:
@@ -199,13 +232,10 @@ class Clock:
                 if self.did_epd_init:
                     if not self.local_run:
                         logger.info("\tDrawing Image to EPD")
-                        if self.ds.four_gray_scale:
-                            self.epd.display_4Gray(self.epd.getbuffer_4Gray(self.image_obj.get_image_obj()))
-                        else:
-                            self.epd.display(self.epd.getbuffer(self.image_obj.get_image_obj()))
+                        self.run_epd(self.draw_to_epd, EPD_DRAW_TIMEOUT)
                         if self.ds.sleep_epd and (not self.ds.partial_update or self.flip_to_dark):
                             logger.info("\tSleeping EPD")
-                            self.epd.sleep()
+                            self.run_epd(self.epd.sleep, EPD_DRAW_TIMEOUT)
                             self.did_epd_init = False
                     else:
                         logger.info("\tSaving Image Locally")
@@ -242,7 +272,7 @@ class Clock:
                                 logger.info("\ttime_str:%s", time_str)
                                 self.image_obj.draw_date_time_temp(self.weather_info, time_str)
                                 if not self.local_run:
-                                    self.epd.display_Fast(self.epd.getbuffer(self.image_obj.get_image_obj()))
+                                    self.run_epd(lambda: self.epd.display_Fast(self.epd.getbuffer(self.image_obj.get_image_obj())), EPD_DRAW_TIMEOUT)
                                 else:
                                     self.save_local_file()
                             partial_update_count += 1
@@ -265,6 +295,8 @@ class Clock:
         Args:
             time_str (Optional[str]): The time string to be displayed. If not provided, the current time is used.
         """
+        for user in filter(None, (self.spotify_user_1, self.spotify_user_2)):
+            user.pick_up_reauth()
         self.set_weather_and_sunset_info()
         time_str = self.get_time_str(time_str)
         self.image_obj.draw_date_time_temp(self.weather_info, time_str, self.get_reauth_warning_days())
