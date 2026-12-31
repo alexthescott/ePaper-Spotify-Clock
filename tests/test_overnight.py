@@ -7,7 +7,8 @@ import pytest
 from PIL import ImageChops, ImageFilter
 
 from lib.draw import Draw
-from lib.overnight import Forecast, draw_night_time, draw_overnight, moon_name, moon_phase, render_moon
+from lib.moon import moon_name, moon_phase, render_moon
+from lib.overnight import Forecast, draw_night_time, draw_overnight
 from lib.stars import CATALOG, direction, make_star, sidereal_time, visible_stars
 from lib.weather import Weather
 

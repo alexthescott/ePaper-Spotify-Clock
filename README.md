@@ -83,7 +83,7 @@ Spotify logins expire **180 days after you authorize the app**, however often th
 
 1. Scan the code with a phone on the **same Wi-Fi as the clock**.
 2. Log in to Spotify if asked, and check that it's the right account.
-3. Tap **Agree**. The clock goes back to showing music shortly after. (From 10pm to 6am it shows the moon instead, unless you're listening to something. Between 2am and 6am the code itself is hidden behind the moon.)
+3. Tap **Agree**. The clock goes back to showing music shortly after. (From 9pm to 6am it shows the moon instead, unless you're listening to something. Between 2am and 6am the code itself is hidden behind the moon.)
 
 Only the logged-out user's half of the screen changes. The other half keeps showing the second user's music, or the forecast in single-user mode. If both users are logged out, they log in one after the other.
 

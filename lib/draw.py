@@ -2,7 +2,6 @@
 Draws the clock's screen with Pillow, for the Waveshare 4.2inch e-Paper Module:
 https://www.waveshare.com/wiki/4.2inch_e-Paper_Module
 """
-import os
 import unicodedata
 from datetime import datetime as dt
 from functools import lru_cache
@@ -61,10 +60,6 @@ class Draw:
 
     def get_image_obj(self) -> Image.Image:
         return self.image_obj
-
-    def save_png(self, file_name: str) -> None:
-        os.makedirs("test_output", exist_ok=True)
-        self.image_obj.save(os.path.join("test_output", f"{file_name}.png"))
 
     def dark_mode_flip(self) -> None:
         self.image_obj.paste(ImageOps.invert(self.image_obj), (0, 0))

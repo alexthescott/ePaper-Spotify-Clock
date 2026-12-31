@@ -57,7 +57,7 @@ def spotify(monkeypatch):
 
 @pytest.fixture
 def server():
-    server = LoginServer("Me", on_success=MagicMock())
+    server = LoginServer("Me", main_user=True, on_success=MagicMock())
     yield server
     server.stop()
 
@@ -78,16 +78,15 @@ def make_clock(monkeypatch, save_token):
         clock.weather.get_current_temperature_info.return_value = (64, 71, 55)
         clock.weather.get_four_hour_forecast.return_value = FORECAST
         monkeypatch.setattr("lib.clock.is_dark_out", lambda sunset: False)
-        for number, user in ((1, clock.spotify_user_1), (2, clock.spotify_user_2)):
-            if user:
-                user.needs_reauth = number in logged_out
-                user.get_spotipy_info = lambda: ("Song", "Artist", "is listening to", "album", "Album", None, "Album")
+        for number, user in enumerate(clock.users, 1):
+            user.login.needs_reauth = number in logged_out
+            user.get_spotipy_info = lambda: ("Song", "Artist", "is listening to", "album", "Album", None, "Album")
         clocks.append(clock)
         return clock
     yield make
     for clock in clocks:
-        if clock.login_server:
-            clock.login_server.stop()
+        if clock.logins.server:
+            clock.logins.server.stop()
 
 
 def get(port, path, host=None):
@@ -240,7 +239,7 @@ def test_uses_the_next_port_when_one_is_taken(monkeypatch):
     with socket.create_server(("0.0.0.0", 0)) as taken:
         port = taken.getsockname()[1]
         monkeypatch.setattr(spotify_reauth, "PORT", port)
-        server = LoginServer("Me")
+        server = LoginServer("Me", main_user=True)
         try:
             assert port < server.port < port + spotify_reauth.PORTS_TO_TRY
             assert server.url() == f"http://192.168.1.50:{server.port}/"
@@ -254,7 +253,7 @@ def test_gives_up_when_every_port_is_taken(monkeypatch):
         monkeypatch.setattr(spotify_reauth, "PORT", taken.getsockname()[1])
         monkeypatch.setattr(spotify_reauth, "PORTS_TO_TRY", 1)
         with pytest.raises(OSError):
-            LoginServer("Me")
+            LoginServer("Me", main_user=True)
 
 
 def test_second_user_has_their_own_token(spotify):
@@ -269,7 +268,7 @@ def test_second_user_has_their_own_token(spotify):
 def test_first_login_does_not_prompt_in_the_terminal(monkeypatch):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr("builtins.input", lambda *args: pytest.fail("prompted"))
-    LoginServer("Me").stop()
+    LoginServer("Me", main_user=True).stop()
 
 
 # ---- Clock ----
@@ -277,16 +276,16 @@ def test_first_login_does_not_prompt_in_the_terminal(monkeypatch):
 def test_clock_logs_back_in(make_clock, spotify):
     clock = make_clock()
     clock.build_image()
-    server = clock.login_server
+    server = clock.logins.server
     get(server.port, f"/callback?code=x&state=a~{server.nonce}")
 
     started = time.monotonic()
     assert clock.pause(30) is True
     assert time.monotonic() - started < 5
     clock.build_image()
-    assert clock.login_server is None
-    assert clock.spotify_user_1.token == "new"
-    assert clock.logged_out == []
+    assert clock.logins.server is None
+    assert clock.users[0].login.token == "new"
+    assert clock.logins.logged_out == []
 
 
 def test_clock_with_no_saved_login_shows_a_code(monkeypatch, spotify):
@@ -300,12 +299,12 @@ def test_clock_with_no_saved_login_shows_a_code(monkeypatch, spotify):
     try:
         assert shows_code(clock.image_obj.get_image_obj(), LEFT)
         assert statuses == ["not logged in"]
-        get(clock.login_server.port, f"/callback?code=x&state=a~{clock.login_server.nonce}")
+        get(clock.logins.server.port, f"/callback?code=x&state=a~{clock.logins.server.nonce}")
         clock.build_image()
-        assert clock.logged_out == [] and clock.spotify_user_1.token == "new"
+        assert clock.logins.logged_out == [] and clock.users[0].login.token == "new"
     finally:
-        if clock.login_server:
-            clock.login_server.stop()
+        if clock.logins.server:
+            clock.logins.server.stop()
 
 
 def test_pause_without_a_login():
@@ -320,15 +319,15 @@ def test_users_log_in_one_at_a_time(make_clock, spotify):
     image = clock.image_obj.get_image_obj()
     assert shows_code(image, LEFT) and not shows_code(image, RIGHT)
 
-    get(clock.login_server.port, f"/callback?code=x&state=a~{clock.login_server.nonce}")
+    get(clock.logins.server.port, f"/callback?code=x&state=a~{clock.logins.server.nonce}")
     clock.build_image()
     image = clock.image_obj.get_image_obj()
     assert shows_code(image, RIGHT) and not shows_code(image, LEFT)
-    assert clock.login_server.main_user is False
+    assert clock.logins.server.main_user is False
 
 
 def test_busy_port_keeps_the_clock_running(make_clock, monkeypatch):
-    monkeypatch.setattr("lib.clock.LoginServer", MagicMock(side_effect=OSError("in use")))
+    monkeypatch.setattr("lib.logins.LoginServer", MagicMock(side_effect=OSError("in use")))
     clock = make_clock()
     clock.build_image()
     assert not shows_code(clock.image_obj.get_image_obj(), LEFT)
@@ -336,9 +335,9 @@ def test_busy_port_keeps_the_clock_running(make_clock, monkeypatch):
 
 def test_expiry_countdown_still_shows_for_the_other_user(make_clock):
     clock = make_clock(single_user=False, logged_out=(1,))
-    assert clock.get_reauth_warning_days() is None
-    clock.spotify_user_2.token_obtained_at = time.time() - 175 * 86400
-    assert clock.get_reauth_warning_days() == 4
+    assert clock.logins.expiry_warning_days() is None
+    clock.users[1].login.obtained_at = time.time() - 175 * 86400
+    assert clock.logins.expiry_warning_days() == 4
 
 
 # ---- Screen ----
@@ -376,7 +375,7 @@ def test_other_user_keeps_their_music(make_clock, logged_out, code_half, music_h
     clock = make_clock(single_user=False, logged_out=(logged_out,))
     clock.build_image()
     with_code = clock.image_obj.get_image_obj().convert("L")
-    clock.logged_out, clock.spotify_user_1.needs_reauth, clock.spotify_user_2.needs_reauth = [], False, False
+    clock.logins.logged_out, clock.users[0].login.needs_reauth, clock.users[1].login.needs_reauth = [], False, False
     clock.image_obj.clear_image()
     clock.build_image()
     normal = clock.image_obj.get_image_obj().convert("L")

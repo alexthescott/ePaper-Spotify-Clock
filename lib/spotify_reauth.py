@@ -1,13 +1,13 @@
 """
 Logs a Spotify account back in from a phone, once its refresh token expires
-(see REFRESH_TOKEN_LIFETIME_DAYS in lib/spotify_user.py).
+(see REFRESH_TOKEN_LIFETIME_DAYS in lib/spotify_login.py).
 
 1. The clock shows a QR code for http://<clock's address>:8080/ (or the next free port)
 2. LoginServer redirects the phone to Spotify's login page.
 3. Spotify redirects to the HTTPS page in docs/, because it doesn't allow plain
    HTTP to a LAN address. That page forwards the phone to /callback here.
 4. LoginServer trades the code for a token and saves it to cache/, where the
-   running clock finds it (SpotifyUser.pick_up_reauth).
+   running clock finds it (SpotifyLogin.pick_up_new_login).
 
 The clock runs this by itself. `make reauth` runs it by hand, for a first login
 or to renew early.
@@ -22,18 +22,24 @@ import socket
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
-
 
 from lib.clock_logging import logger
 from lib.display_settings import display_settings
-from lib.spotify_user import SpotifyUser
+from lib.spotify_login import SpotifyLogin
 
 PORT = 8080
 PORTS_TO_TRY = 10  # other software may hold the first few, e.g. IPFS uses 8080
 TIMEOUT_SECONDS = 10 * 60
 LOCAL_NETWORKS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "127.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+
+PAGE = (
+    "<!DOCTYPE html><html lang='en'><meta charset='utf-8'>"
+    "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+    "<title>Spotify login</title>"
+    "<body style='font:1.25rem/1.5 system-ui,sans-serif;padding:2rem 1.5rem'>"
+    "<p>{message}</p></body></html>")
 
 
 def is_local(host: str) -> bool:
@@ -61,12 +67,12 @@ class LoginServer:
     """
     Serves one user's login on the local network until stopped.
 
-    Requests run on their own threads, so this keeps a separate SpotifyUser
-    and never touches the one the clock is drawing from.
+    Requests run on their own threads, so this keeps a separate SpotifyLogin
+    and never touches the one the clock is using.
     """
-    def __init__(self, name: str, main_user: bool = True, on_success: Callable[[], None] = lambda: None):
+    def __init__(self, name: str, main_user: bool, on_success: Callable[[], None] = lambda: None):
         self.main_user = main_user
-        self.user = SpotifyUser(name=name, single_user=True, main_user=main_user, connect=False)
+        self.login = SpotifyLogin(name, main_user)
         self.on_success = on_success
         self.nonce = secrets.token_urlsafe(16)
         self.lock = threading.Lock()
@@ -103,9 +109,9 @@ class LoginServer:
         match = re.fullmatch(r"([\d.]+):(\d{1,5})", host_header)
         if not match or not is_local(match[1]):
             return None
-        return self.user.reauth_manager().get_authorize_url(state=f"{host_header}~{self.nonce}")
+        return self.login.reauth_manager().get_authorize_url(state=f"{host_header}~{self.nonce}")
 
-    def finish(self, params: dict) -> tuple:
+    def finish(self, params: dict) -> Tuple[int, str]:
         """Handles Spotify's answer. Returns an HTTP status and a message for the phone."""
         nonce = params.get("state", [""])[0].rpartition("~")[2]
         if not hmac.compare_digest(nonce.encode(), self.nonce.encode()):
@@ -113,63 +119,71 @@ class LoginServer:
         with self.lock:
             if not self.done:
                 if "error" in params:
-                    logger.warning("Spotify login for %s was not approved", self.user.name)
+                    logger.warning("Spotify login for %s was not approved", self.login.name)
                     return 400, "The login was cancelled. Scan the code on the clock to try again."
                 if "code" not in params:
                     return 400, "Spotify didn't send a login code. Scan the code on the clock to try again."
-                if not self.user.complete_reauth(params["code"][0]):
+                if not self.login.finish(params["code"][0]):
                     return 502, "Spotify didn't accept the login. Scan the code on the clock to try again."
                 self.done = True
         return 200, "You're logged in. You can close this page."
 
-    def _make_handler(self):
-        login = self
-
-        class Handler(BaseHTTPRequestHandler):
-            timeout = 10  # phones open spare connections and leave them idle
-
-            def log_message(self, *args):
-                pass  # the default log would include login codes
-
-            def do_GET(self):
-                parsed = urlparse(self.path)
-                if parsed.path == "/":
-                    target = login.authorize_url(self.headers.get("Host", ""))
-                    if target:
-                        self.send_response(302)
-                        self.send_header("Location", target)
-                        self.send_header("Cache-Control", "no-store")
-                        self.send_header("Content-Length", "0")
-                        self.end_headers()
-                    else:
-                        self._respond(400, "Open this page using the clock's IP address.")
-                elif parsed.path == "/callback":
-                    status, message = login.finish(parse_qs(parsed.query))
-                    self._respond(status, message)
-                    if status == 200:
-                        login.on_success()
-                else:
-                    self._respond(404, "Not found.")
-
-            def _respond(self, status: int, message: str) -> None:
-                body = (
-                    "<!DOCTYPE html><html lang='en'><meta charset='utf-8'>"
-                    "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-                    "<title>Spotify login</title>"
-                    "<body style='font:1.25rem/1.5 system-ui,sans-serif;padding:2rem 1.5rem'>"
-                    f"<p>{message}</p></body></html>"
-                ).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-        return Handler
+    def _make_handler(self) -> type:
+        return type("Handler", (LoginHandler,), {"server_login": self})
 
 
-def run_reauth(main_user: bool = True, name: str = "Spotify User") -> bool:
+class LoginHandler(BaseHTTPRequestHandler):
+    """Answers the phone. LoginServer makes a subclass that knows which login it's for."""
+    server_login: LoginServer
+    timeout = 10  # phones open spare connections and leave them idle
+
+    def log_message(self, *args) -> None:
+        pass  # the default log would include login codes
+
+    def do_GET(self) -> None:
+        url = urlparse(self.path)
+        if url.path == "/":
+            self._start_login()
+        elif url.path == "/callback":
+            self._finish_login(parse_qs(url.query))
+        else:
+            self._respond(404, "Not found.")
+
+    def _start_login(self) -> None:
+        target = self.server_login.authorize_url(self.headers.get("Host", ""))
+        if not target:
+            self._respond(400, "Open this page using the clock's IP address.")
+            return
+        self.send_response(302)
+        self.send_header("Location", target)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _finish_login(self, params: dict) -> None:
+        status, message = self.server_login.finish(params)
+        self._respond(status, message)
+        if status == 200:
+            self.server_login.on_success()
+
+    def _respond(self, status: int, message: str) -> None:
+        body = PAGE.format(message=message).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def print_qr_code(url: str) -> None:
+    import qrcode  # rarely needed, and slow to load on a Pi Zero
+    code = qrcode.QRCode()
+    code.add_data(url)
+    code.print_ascii(invert=True)
+
+
+def run_reauth(main_user: bool, name: str) -> bool:
     """Serves a login from the terminal, and blocks until it completes or times out."""
     done = threading.Event()
     try:
@@ -181,10 +195,7 @@ def run_reauth(main_user: bool = True, name: str = "Spotify User") -> bool:
     url = server.url()
     print(f"\nLogging in '{name}'. Scan this with a phone on the same network:\n")
     if url:
-        import qrcode  # rarely needed, and slow to load on a Pi Zero
-        code = qrcode.QRCode()
-        code.add_data(url)
-        code.print_ascii(invert=True)
+        print_qr_code(url)
         print(f"  Or open {url}")
     print(f"  Over an SSH tunnel, open http://127.0.0.1:{server.port}/\n")
     print(f"Waiting up to {TIMEOUT_SECONDS // 60} minutes...")

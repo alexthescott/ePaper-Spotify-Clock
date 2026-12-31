@@ -2,11 +2,10 @@
 Times every critical flow of the clock, with a pretend network and display so
 only our own code is measured. `make benchmark` runs it.
 
-    python benchmarks/flows.py [--repo OTHER_CHECKOUT] [--json FILE] [--frames DIR]
+    python benchmarks/flows.py [--json FILE] [--frames DIR]
 
---repo measures another checkout with this same script, to compare versions.
---frames saves what each flow drew and sent to the display, to prove that two
-versions produce the same thing.
+--frames saves what each flow drew and sent to the display. Run it in two
+checkouts to compare their speed, and to prove they produce the same thing.
 """
 import argparse
 import importlib.util
@@ -24,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
 NIGHT = datetime(2026, 12, 31, 6, 47, tzinfo=timezone.utc)  # 10:47pm in San Diego
 LOCATION = (32.7157, -117.1611)
 SPI = bytearray()  # every byte "sent" to the display
@@ -126,12 +126,12 @@ class Network:
         return response
 
 
-def make_workdir(repo: Path) -> Path:
+def make_workdir() -> Path:
     """The clock reads and writes relative to where it runs, so give it a throwaway folder."""
     folder = Path(tempfile.mkdtemp(prefix="epaper-benchmark-"))
     (folder / "config").mkdir()
-    (folder / "cache/album_art").mkdir(parents=True)
-    settings = json.loads((repo / "config/display_settings.json").read_text())
+    (folder / "cache").mkdir()
+    settings = json.loads((REPO / "config/display_settings.json").read_text())
     settings["main_settings"].update(four_gray_scale=True, use_epd_libV2=True, sunset_flip=False, always_dark_mode=False)
     settings["weather_settings"].update(zip_code=92104, use_one_call_api=True, detailed_weather_forecast=True, minutes_idle_until_detailed_weather=60)
     settings["single_user_settings"].update(enable_single_user=True, album_art_right_side=True)
@@ -142,21 +142,20 @@ def make_workdir(repo: Path) -> Path:
         "access_token": "a", "refresh_token": "r", "token_type": "Bearer", "expires_in": 3600, "expires_at": int(time.time()) + 3600,
         "scope": "user-read-private user-read-recently-played user-read-playback-state user-read-currently-playing"}))
     for name in ("Icons", "ePaperFonts"):
-        (folder / name).symlink_to(repo / name)
+        (folder / name).symlink_to(REPO / name)
     return folder
 
 
 # ---- The flows -----------------------------------------------------------------------------------
 class Flows:
     """Each flow is (setup, run). Setup isn't timed."""
-    def __init__(self, repo: Path, frames: Path = None):
-        self.repo, self.frames = repo, frames
+    def __init__(self, frames: Path = None):
+        self.frames = frames
         self.network = Network()
         self.network.install()
         self.has_display = install_display()
         from lib.clock import Clock
         self.clock = Clock()
-        self.clock.local_run = False
         self.clock.build_image("5:20pm")
 
     def save(self, name: str) -> None:
@@ -171,12 +170,12 @@ class Flows:
             "full refresh, new song": (self.new_song, lambda: self.clock.build_image("5:20pm")),
             "full refresh, idle with forecast": (self.idle, lambda: self.clock.build_image("5:20pm")),
             "weather refresh": (self.expire_weather, self.refresh_weather),
-            "song check": (self.resume, lambda: self.clock.spotify_user_1.check_song()),
+            "song check": (self.resume, lambda: self.clock.users[0].check_song()),
             "night screen": (self.resume, self.draw_night),
             "login screen": (self.blank, lambda: self.clock.image_obj.draw_login_code("Me", "http://192.168.1.50:8080/", False, False)),
         }
         if self.has_display:
-            flows["send full image to display"] = (self.blank_frame, self.clock.draw_to_epd)
+            flows["send full image to display"] = (self.blank_frame, lambda: self.clock.display.send(self.clock.image_obj.get_image_obj()))
             flows["minute tick"] = (self.before_tick, lambda: self.clock.push_time("5:21pm"))
         return flows
 
@@ -210,8 +209,7 @@ class Flows:
         for name in ("one_call_response.json", "local_weather_forecast.json"):
             Path("cache", name).unlink(missing_ok=True)
         for feed in ("now", "five_days", "one_call"):
-            if hasattr(self.clock.weather, feed):  # older versions only kept files
-                getattr(self.clock.weather, feed).fetched_at = 0
+            getattr(self.clock.weather, feed).fetched_at = 0
 
     def refresh_weather(self) -> None:
         self.clock.set_weather()
@@ -241,11 +239,11 @@ class Flows:
         return results
 
 
-def measure_startup(repo: Path, runs: int = 5) -> dict:
+def measure_startup(runs: int = 5) -> dict:
     """From nothing to a Clock that's ready to draw, in a new process each time."""
     code = ("import sys, time; t = time.perf_counter(); sys.path[:0] = [%r, %r]; import flows;"
             "flows.Network().install(); flows.install_display();"
-            "from lib.clock import Clock; Clock(); print('STARTUP', (time.perf_counter() - t) * 1000)") % (str(HERE), str(repo))
+            "from lib.clock import Clock; Clock(); print('STARTUP', (time.perf_counter() - t) * 1000)") % (str(HERE), str(REPO))
     times = []
     for _ in range(runs):
         out = subprocess.run([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, check=True).stdout
@@ -255,19 +253,16 @@ def measure_startup(repo: Path, runs: int = 5) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Times every critical flow of the clock")
-    parser.add_argument("--repo", type=Path, default=HERE.parent)
     parser.add_argument("--seconds", type=float, default=2, help="how long to repeat each flow")
     parser.add_argument("--json", type=Path)
     parser.add_argument("--frames", type=Path)
     args = parser.parse_args()
-    repo = args.repo.resolve()
     outputs = {name: path.resolve() if path else None for name, path in (("json", args.json), ("frames", args.frames))}
-    sys.argv = sys.argv[:1]  # lib.arg_parser would read ours
-    sys.path.insert(0, str(repo))
-    workdir = make_workdir(repo)
+    sys.path.insert(0, str(REPO))
+    workdir = make_workdir()
     os.chdir(workdir)
     try:
-        results = {"startup": measure_startup(repo), **Flows(repo, outputs["frames"]).measure(args.seconds)}
+        results = {"startup": measure_startup(), **Flows(outputs["frames"]).measure(args.seconds)}
     finally:
         os.chdir(HERE)
         shutil.rmtree(workdir)

@@ -3,7 +3,7 @@ Times the real display, split into what the panel itself takes and what our
 code takes. Run it on the Pi with the clock stopped:
 
     sudo systemctl stop epaper-clock
-    .venv/bin/python benchmarks/panel.py [--repo OTHER_CHECKOUT]
+    .venv/bin/python benchmarks/panel.py
     sudo systemctl start epaper-clock
 """
 import argparse
@@ -35,28 +35,26 @@ class Stopwatch:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Times the real display")
-    parser.add_argument("--repo", type=Path, default=HERE.parent)
     parser.add_argument("--rounds", type=int, default=2)
     args = parser.parse_args()
-    repo = args.repo.resolve()
     sys.argv = sys.argv[:1]
-    sys.path[:0] = [str(HERE), str(repo)]
+    sys.path[:0] = [str(HERE), str(HERE.parent)]
     import flows
-    workdir = flows.make_workdir(repo)
+    workdir = flows.make_workdir()
     os.chdir(workdir)
     try:
         flows.Network().install()
         from lib.clock import Clock
         from waveshare_epd import epdconfig
         clock = Clock()
-        assert not clock.local_run, "no display driver here"
+        assert clock.display.is_connected(), "no display driver here"
         watch = Stopwatch()
-        watch.wrap(clock.epd, "ReadBusy", "panel working")
+        watch.wrap(clock.display.epd, "ReadBusy", "panel working")
         watch.wrap(epdconfig, "delay_ms", "fixed delays")
         watch.wrap(epdconfig, "spi_writebyte", "sending")
         watch.wrap(epdconfig, "spi_writebyte2", "sending")
         clock.build_image("5:20pm")
-        steps = (("wake", clock.init_epd), ("full image", clock.draw_to_epd), ("sleep", clock.epd.sleep),
+        steps = (("wake", clock.display.start), ("full image", lambda: clock.display.send(clock.image_obj.get_image_obj())), ("sleep", clock.display.epd.sleep),
                  ("minute tick", lambda: clock.push_time("5:21pm")), ("minute tick back", lambda: clock.push_time("5:20pm")))
         for _ in range(args.rounds):
             for name, step in steps:

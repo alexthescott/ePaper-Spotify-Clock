@@ -20,8 +20,8 @@ def local_track(album="Demo Tape", artist="My Band"):
 def user(save_token):
     save_token()
     user = SpotifyUser("Me", single_user=True)
-    user.sp = MagicMock()
-    user.sp.album.side_effect = TypeError("spotipy can't look up None")
+    user.login.sp = MagicMock()
+    user.login.sp.album.side_effect = TypeError("spotipy can't look up None")
     return user
 
 

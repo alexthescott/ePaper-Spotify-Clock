@@ -56,7 +56,7 @@ def test_new_time_matches_a_full_redraw(before, after, dark, on_right):
 
 def test_grays_are_never_driven(panel, monkeypatch):
     clock = Clock()
-    clock.epd, clock.local_run, clock.flip_to_dark = panel, False, False
+    clock.display.epd, clock.flip_to_dark = panel, False
     clock.image_obj = finished_image("4:20pm", dark=False)
     before = clock.image_obj.get_image_obj().copy()
     clock.push_time("4:21pm")
@@ -96,8 +96,9 @@ def test_loop_ticks_each_minute_between_full_refreshes(panel, monkeypatch, dark)
     now = [datetime(2026, 12, 30, 16, 20, 10)]
     monkeypatch.setattr("lib.clock.dt", SimpleNamespace(now=lambda: now[0]))
     monkeypatch.setattr("lib.clock.time", lambda: now[0].timestamp())
+    monkeypatch.setattr("lib.song_watch.time.time", lambda: now[0].timestamp())
     clock = Clock()
-    clock.epd, clock.local_run = panel, False
+    clock.display.epd = panel
     events = []
 
     def pause(seconds):
@@ -115,7 +116,7 @@ def test_loop_ticks_each_minute_between_full_refreshes(panel, monkeypatch, dark)
     monkeypatch.setattr(clock, "set_sunset_info", lambda: None)
     push = clock.push_time
     monkeypatch.setattr(clock, "push_time", lambda t: (events.append(("tick", t)), push(t)))
-    monkeypatch.setattr(clock, "draw_to_epd", lambda: events.append(("full", clock.image_obj.time_str)))
+    monkeypatch.setattr(clock.display, "send", lambda image: events.append(("full", clock.image_obj.time_str)))
     with pytest.raises(Stop):
         clock.tick_tock()
     assert events == [("full", "4:20pm"), ("tick", "4:21pm"), ("tick", "4:22pm"), ("full", "4:23pm")]

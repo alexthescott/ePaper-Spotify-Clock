@@ -10,9 +10,7 @@ import requests
 from lib.clock_logging import logger
 from lib.display_settings import display_settings
 from lib.overnight import Forecast
-
-DARK_AFTER_SUNSET_SECONDS = 24 * 60
-DARK_UNTIL_HOUR = 6
+from lib.schedule import DARK_AFTER_SUNSET_SECONDS, NIGHT_END_HOUR
 
 GEOCODING_URL = "https://api.openweathermap.org/geo/1.0/zip"
 
@@ -35,7 +33,7 @@ def is_dark_out(sunset: Optional[SunsetTime]) -> bool:
         logger.error("The time of sunset isn't known")
         return False
     now = datetime.now()
-    return now.hour < DARK_UNTIL_HOUR or (now.hour, now.minute) >= tuple(sunset)
+    return now.hour < NIGHT_END_HOUR or (now.hour, now.minute) >= tuple(sunset)
 
 
 class Feed:

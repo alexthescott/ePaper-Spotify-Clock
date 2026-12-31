@@ -1,21 +1,17 @@
 """
-The night screen, up from 10pm to 6am unless someone is listening: tonight's
+The night screen, up at night unless someone is listening: tonight's
 moon and stars, and the coming day's forecast, plus the time on displays that
 can change it without redrawing everything.
-
-Icons/moon/full_moon.png is NASA's "Full Moon" (GSFC_20171208_Archive_e001861),
-rendered from Lunar Reconnaissance Orbiter data. Credit: NASA/Goddard Space
-Flight Center Scientific Visualization Studio.
 """
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from functools import lru_cache
-from typing import List, Optional, Tuple
+from typing import List, NamedTuple, Optional, Tuple
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from lib.album_art import to_four_grays
+from lib.moon import moon_name, moon_phase, render_moon
 from lib.stars import visible_stars
 from lib.text_layout import pixel_font, split_am_pm
 
@@ -23,6 +19,11 @@ BLACK, DARK, LIGHT, WHITE = 0x00, 0x80, 0xC0, 0xFF
 WIDTH, HEIGHT = 400, 300
 STAR_CLEARANCE = 4  # empty pixels kept between any star and any text
 BAR_Y = 224  # the clock's bottom bar starts here in the daytime too
+TEXT_CENTER = 302  # of everything written beside the moon
+MOON_LEFT, MOON_DIAMETER = 8, 196
+
+Box = Tuple[int, int, int, int]
+Location = Tuple[Optional[float], Optional[float]]  # latitude and longitude
 
 
 @dataclass
@@ -36,27 +37,6 @@ class Forecast:
     sunrise: str
 
 
-def moon_phase(when: datetime) -> float:
-    """
-    How far through its cycle the moon is: 0 new, 0.25 first quarter, 0.5 full,
-    0.75 last quarter. The largest terms of Meeus' Astronomical Algorithms, ch. 47.
-    """
-    days = when.timestamp() / 86400 - 10957.5  # since noon UTC on Jan 1, 2000
-    elongation = 297.850 + 12.19074912 * days
-    moon = math.radians(134.963 + 13.06499295 * days)
-    sun = math.radians(357.529 + 0.98560028 * days)
-    d = math.radians(elongation)
-    elongation += (6.289 * math.sin(moon) - 2.100 * math.sin(sun) + 1.274 * math.sin(2 * d - moon)
-                   + 0.658 * math.sin(2 * d) + 0.214 * math.sin(2 * moon))
-    return elongation % 360 / 360
-
-
-def moon_name(phase: float) -> str:
-    names = ("New moon", "Waxing crescent", "First quarter", "Waxing gibbous",
-             "Full moon", "Waning gibbous", "Last quarter", "Waning crescent")
-    return names[int(phase * 8 + 0.5) % 8]
-
-
 def _fit(draw, text: str, font, width: int) -> str:
     if draw.image_draw.textlength(text, font=font) <= width:
         return text
@@ -65,49 +45,7 @@ def _fit(draw, text: str, font, width: int) -> str:
     return text.rstrip() + "..."
 
 
-EARTHSHINE = 0.13  # how bright the moon's dark side is, compared to its lit side
-EARTHSHINE_LIGHT = EARTHSHINE ** (1 / 0.7)
-
-
-@lru_cache(maxsize=1)
-def _moon_surface(diameter: int) -> List[Tuple[int, float, float, float, int, int]]:
-    """
-    Everything about the moon that doesn't depend on its phase. For each pixel:
-    its index, the directions right and toward us its surface faces, how bright
-    the surface is, and its shades in full darkness and full sunlight.
-    """
-    photo = Image.open("Icons/moon/full_moon.png").convert("L").resize((diameter, diameter), Image.Resampling.LANCZOS).tobytes()
-    radius = diameter / 2
-    surface = []
-    for i, shade in enumerate(photo):
-        right, down = (i % diameter + 0.5) / radius - 1, (i // diameter + 0.5) / radius - 1
-        across = right * right + down * down
-        if across < 1:
-            brightness = (shade / 255) ** 1.35 * 1.45
-            surface.append((i, right, math.sqrt(1 - across), brightness, int(brightness * EARTHSHINE * 255), min(255, int(brightness * 255))))
-    return surface
-
-
-@lru_cache(maxsize=1)
-def render_moon(diameter: int, phase: float) -> Image.Image:
-    """The full moon photo, lit from the sun's direction for this phase."""
-    angle = 2 * math.pi * phase
-    sun_right, sun_toward_us = math.sin(angle), -math.cos(angle)
-    pixels = bytearray(diameter * diameter)
-    for i, right, toward_us, brightness, dark, lit in _moon_surface(diameter):
-        # The moon is about as bright at its edge as in its middle, so light
-        # falls off only near the shadow.
-        light = (right * sun_right + toward_us * sun_toward_us) * 3
-        if light >= 1:
-            pixels[i] = lit
-        elif light <= EARTHSHINE_LIGHT:
-            pixels[i] = dark
-        else:
-            pixels[i] = min(255, int(brightness * light ** 0.7 * 255))
-    return Image.frombytes("L", (diameter, diameter), bytes(pixels))
-
-
-def _star(draw, x: int, y: int, magnitude: float) -> None:
+def _draw_star(draw, x: int, y: int, magnitude: float) -> None:
     """Brighter stars (lower magnitudes) are drawn larger, as on a star chart."""
     ink = draw.image_draw
     if magnitude < 1.6:
@@ -121,7 +59,7 @@ def _star(draw, x: int, y: int, magnitude: float) -> None:
         ink.point((x, y), fill=WHITE if magnitude < 4.3 else LIGHT)
 
 
-def _forecast_bar(draw, forecast: Forecast) -> None:
+def _draw_forecast_bar(draw, forecast: Forecast) -> None:
     ink = draw.image_draw
     ink.rectangle((0, BAR_Y, WIDTH, BAR_Y + 2), fill=WHITE)
     x = 10
@@ -146,7 +84,7 @@ class TimeSpot:
     center: int
     y: int
     size: int  # of the digits; am and pm are half as large
-    box: Tuple[int, int, int, int]
+    box: Box
 
 
 def _time_fonts(size: int):
@@ -176,35 +114,81 @@ def draw_night_time(draw, time_str: str) -> None:
     draw.image_draw.text((x + digits_width, spot.y + spot.size * 22 // 64), am_pm, font=small, fill=WHITE)
 
 
+def _largest_font(draw, text: str, size: int) -> ImageFont.FreeTypeFont:
+    """The largest font up to size that fits text on the screen. It's only sharp at multiples of 16."""
+    while draw.image_draw.textlength(text, font=pixel_font("DS", size)) > WIDTH - 30:
+        size -= 16
+    return pixel_font("DS", size)
+
+
 def _draw_date_only(draw, now: datetime, time_str: Optional[str]) -> None:
     """The time, weekday and date as large as they fit, in the middle of the screen."""
+    size, gap = (96, 24) if time_str else (160, 28)
     lines = []
-    for text in (now.strftime("%A"), now.strftime("%b %-d")):
-        size = 96 if time_str else 160  # the pixel font is only sharp at multiples of 16
-        while True:
-            font = pixel_font("DS", size)
-            box = draw.image_draw.textbbox((0, 0), text, font=font)
-            if box[2] - box[0] <= WIDTH - 30:
-                break
-            size -= 16
-        lines.append((text, font, box))
-    gap = 24 if time_str else 28
-    height = gap + sum(box[3] - box[1] for _, _, box in lines)
+    for text, shade in ((now.strftime("%A"), LIGHT), (now.strftime("%b %-d"), WHITE)):
+        font = _largest_font(draw, text, size)
+        lines.append((text, font, shade, draw.image_draw.textbbox((0, 0), text, font=font)))
+    height = gap + sum(bottom - top for *_, (_, top, _, bottom) in lines)
+    y = (HEIGHT - height) // 2
     if time_str:
-        top, bottom = _time_spot(draw, WIDTH // 2, 0, 96).box[1::2]
-        y = (HEIGHT - height - gap - (bottom - top)) // 2
-        draw.night_time_spot = _time_spot(draw, WIDTH // 2, y - top, 96)
+        _, top, _, bottom = _time_spot(draw, WIDTH // 2, 0, size).box
+        time_height = bottom - top + gap
+        y = (HEIGHT - height - time_height) // 2
+        draw.night_time_spot = _time_spot(draw, WIDTH // 2, y - top, size)
         draw_night_time(draw, time_str)
+        y += time_height
+    for text, font, shade, (left, top, right, bottom) in lines:
+        draw.image_draw.text(((WIDTH - (right - left)) // 2 - left, y - top), text, font=font, fill=shade)
         y += bottom - top + gap
+
+
+class Line(NamedTuple):
+    """Some text beside the moon."""
+    text: str
+    position: Tuple[float, int]
+    font: ImageFont.FreeTypeFont
+    shade: int
+    box: Box
+
+
+def _line(draw, y: int, text: str, font: ImageFont.FreeTypeFont, shade: int) -> Line:
+    position = (TEXT_CENTER - draw.image_draw.textlength(text, font=font) // 2, y)
+    return Line(text, position, font, shade, draw.image_draw.textbbox(position, text, font=font))
+
+
+def _lines_beside_moon(draw, now: datetime, forecast: Optional[Forecast], middle: int, has_time: bool) -> List[Line]:
+    """The date, the moon's phase and the sunrise, leaving room for the time if it's shown."""
+    lines = [_line(draw, middle + 18, moon_name(moon_phase(now)), draw.DSfnt32, WHITE)]
+    if has_time:
+        lines.append(_line(draw, middle - 14, now.strftime("%a, %b %-d"), draw.DSfnt32, LIGHT))
     else:
-        y = (HEIGHT - height) // 2
-    for (text, font, box), shade in zip(lines, (LIGHT, WHITE)):
-        x = (WIDTH - (box[2] - box[0])) // 2
-        draw.image_draw.text((x - box[0], y - box[1]), text, font=font, fill=shade)
-        y += box[3] - box[1] + gap
+        lines.append(_line(draw, middle - 66, now.strftime("%A"), draw.DSfnt32, LIGHT))
+        lines.append(_line(draw, middle - 40, now.strftime("%b %-d"), draw.DSfnt64, WHITE))
+    if forecast:
+        lines.append(_line(draw, middle + 50, f"Sunrise {forecast.sunrise}", draw.DSfnt16, LIGHT))
+    return lines
 
 
-def draw_overnight(draw, now: datetime, forecast: Optional[Forecast], location: Tuple[Optional[float], Optional[float]],
+def _draw_stars(draw, now: datetime, location: Location, sky_height: int, text_boxes: List[Box]) -> None:
+    """The stars really in the sky, except those that would crowd the text."""
+    reach = STAR_CLEARANCE + 2  # the brightest stars are drawn 2 pixels out from their middle
+    for x, y, magnitude in visible_stars(*location, now, WIDTH, sky_height):
+        if not any(left - reach <= x < right + reach and top - reach <= y < bottom + reach for left, top, right, bottom in text_boxes):
+            _draw_star(draw, x, y, magnitude)
+
+
+def _draw_moon(draw, now: datetime, latitude: float, middle: int) -> None:
+    moon = render_moon(MOON_DIAMETER, moon_phase(now))
+    if latitude < 0:
+        moon = moon.rotate(180)  # it looks upside down from the southern hemisphere
+    if draw.image_mode == "L":
+        moon = to_four_grays(moon)
+    disc = Image.new("L", moon.size, 0)
+    ImageDraw.Draw(disc).ellipse((0, 0, MOON_DIAMETER - 1, MOON_DIAMETER - 1), fill=255)
+    draw.image_obj.paste(moon, (MOON_LEFT, middle - MOON_DIAMETER // 2), disc)
+
+
+def draw_overnight(draw, now: datetime, forecast: Optional[Forecast], location: Location,
                    time_str: Optional[str] = None) -> None:
     """
     Fills draw's image with the moon, the forecast, and the stars really in the
@@ -219,40 +203,19 @@ def draw_overnight(draw, now: datetime, forecast: Optional[Forecast], location: 
     if None in location:
         _draw_date_only(draw, now, time_str)
         return
-    phase = moon_phase(now)
-    diameter, left, middle = 196, 8, (BAR_Y if forecast else HEIGHT) // 2
-
-    lines = [(middle + 18, moon_name(phase), draw.DSfnt32, WHITE)]
+    middle = (BAR_Y if forecast else HEIGHT) // 2
+    lines = _lines_beside_moon(draw, now, forecast, middle, has_time=bool(time_str))
+    text_boxes = [line.box for line in lines]
     if time_str:
-        lines.append((middle - 14, now.strftime("%a, %b %-d"), draw.DSfnt32, LIGHT))
-    else:
-        lines += [(middle - 66, now.strftime("%A"), draw.DSfnt32, LIGHT), (middle - 40, now.strftime("%b %-d"), draw.DSfnt64, WHITE)]
-    if forecast:
-        lines.append((middle + 50, f"Sunrise {forecast.sunrise}", draw.DSfnt16, LIGHT))
-    lines = [((302 - draw.image_draw.textlength(text, font=font) // 2, y), text, font, shade) for y, text, font, shade in lines]
-    text_boxes = [draw.image_draw.textbbox(position, text, font=font) for position, text, font, _ in lines]
-    if time_str:
-        draw.night_time_spot = _time_spot(draw, 302, middle - 72, 64)
+        draw.night_time_spot = _time_spot(draw, TEXT_CENTER, middle - 72, 64)
         text_boxes.append(draw.night_time_spot.box)
 
-    reach = STAR_CLEARANCE + 2  # the brightest stars are drawn 2 pixels out from their middle
-    for x, y, magnitude in visible_stars(*location, now, WIDTH, middle * 2):
-        if not any(l - reach <= x < r + reach and t - reach <= y < b + reach for l, t, r, b in text_boxes):
-            _star(draw, x, y, magnitude)
-
-    moon = render_moon(diameter, phase)
-    if location[0] < 0:
-        moon = moon.rotate(180)  # it looks upside down from the southern hemisphere
-    if draw.image_mode == "L":
-        moon = to_four_grays(moon)
-    disc = Image.new("L", moon.size, 0)
-    ImageDraw.Draw(disc).ellipse((0, 0, diameter - 1, diameter - 1), fill=255)
-    draw.image_obj.paste(moon, (left, middle - diameter // 2), disc)
-
-    for position, text, font, shade in lines:
-        draw.image_draw.text(position, text, font=font, fill=shade)
+    _draw_stars(draw, now, location, middle * 2, text_boxes)
+    _draw_moon(draw, now, location[0], middle)
+    for line in lines:
+        draw.image_draw.text(line.position, line.text, font=line.font, fill=line.shade)
     if time_str:
         draw_night_time(draw, time_str)
     if forecast:
         draw.image_draw.rectangle((0, BAR_Y, WIDTH, HEIGHT), fill=BLACK)
-        _forecast_bar(draw, forecast)
+        _draw_forecast_bar(draw, forecast)

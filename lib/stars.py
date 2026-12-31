@@ -32,10 +32,14 @@ def make_star(right_ascension: float, declination: float, magnitude: float) -> S
     return Star(math.radians(right_ascension), math.sin(declination), math.cos(declination), magnitude)
 
 
+def days_since_2000(when: datetime) -> float:
+    """Days since noon UTC on Jan 1, 2000, where astronomers' formulas start counting."""
+    return when.timestamp() / 86400 - 10957.5
+
+
 def sidereal_time(longitude: float, when: datetime) -> float:
     """The right ascension that's due south right now, in radians."""
-    days = when.timestamp() / 86400 - 10957.5  # since noon UTC on Jan 1, 2000
-    return math.radians((280.46062 + 360.98564737 * days + longitude) % 360)
+    return math.radians((280.46062 + 360.98564737 * days_since_2000(when) + longitude) % 360)
 
 
 def direction(star: Star, sidereal: float, sin_lat: float, cos_lat: float) -> Tuple[float, float, float]:

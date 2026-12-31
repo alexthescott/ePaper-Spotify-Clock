@@ -76,13 +76,13 @@ def draw(path: str, time_str: str, songs: list, played: list, dark: bool = False
         clock.album_art.link = songs[0]["id"]
         clock.album_art.cover = clock.album_art._prepare(Path(f"{songs[0]['id']}.jpg").read_bytes())
 
-    clock.spotify_user_1.needs_reauth = logged_out
-    for user, song, since in zip((clock.spotify_user_1, clock.spotify_user_2), songs, played):
+    clock.users[0].login.needs_reauth = logged_out
+    for user, song, since in zip(clock.users, songs, played):
         info = (song["title"], song["artist"], since, "playlist", song["playlist"], song["id"], song["album"])
         user.get_spotipy_info = lambda info=info: info
     clock.build_image(time_str)
-    if clock.login_server:
-        clock.login_server.stop()
+    if clock.logins.server:
+        clock.logins.server.stop()
     # 3x, so browsers shrink it smoothly instead of dropping pixels
     image = clock.image_obj.get_image_obj().convert("L").resize((1200, 900), Image.Resampling.NEAREST)
     image.quantize(16).save(REPO / "docs/images" / path, optimize=True)

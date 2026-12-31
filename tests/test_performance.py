@@ -123,7 +123,7 @@ def test_new_cover_is_quick(monkeypatch):
 def test_day_screen_is_quick(monkeypatch):
     clock = Clock()
     clock.weather, clock.weather_info, clock.sunset_info = MagicMock(), (63, 66, 54), (17, 0)
-    monkeypatch.setattr(clock.spotify_user_1, "get_spotipy_info",
+    monkeypatch.setattr(clock.users[0], "get_spotipy_info",
                         lambda: ("A Fairly Long Song Title", "The Example Artists", " is listening to", "playlist", "Mix", None, "Album"))
 
     def draw():
