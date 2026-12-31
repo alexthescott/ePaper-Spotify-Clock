@@ -10,6 +10,7 @@ from typing import Callable, List, NoReturn, Optional, Tuple
 from lib.display_settings import DisplaySettings, display_settings
 from lib.draw import Draw
 from lib.weather import Weather, WeatherInfo, SunsetInfo, FourHourForecast
+from lib.overnight import draw_overnight
 from lib.partial_update import wake_update_sleep
 from lib.spotify_reauth import LoginServer
 from lib.spotify_user import SpotifyUser
@@ -43,6 +44,7 @@ class Clock:
         if not self.local_run:
             self.epd = epd4in2_V2.EPD() if self.ds.use_epd_lib_V2 else epd4in2.EPD()
         self.did_epd_init: bool = False
+        self.drew_overnight: bool = False
         self.loops_until_weather_refresh: int = 5
         self.weather_refresh_loop_count: int = 0
         self.time_elapsed: float = 15.0
@@ -223,6 +225,34 @@ class Clock:
             new = self.image_obj.get_image_obj()
             self.run_epd(lambda: wake_update_sleep(self.epd, old, new), EPD_DRAW_TIMEOUT)
 
+    def show_overnight_screen(self) -> None:
+        """
+        Draws the night sky and today's forecast, then puts the display to sleep.
+        Any failure just leaves the last daytime image up until morning.
+        """
+        try:
+            try:
+                today = self.weather.get_today()
+            except Exception as e:
+                logger.exception("No forecast for the overnight screen: %s", e)
+                today = None
+            self.image_obj.clear_image()
+            draw_overnight(self.image_obj, dt.now(), today, self.weather.lat_long)
+            if self.local_run:
+                self.save_local_file()
+                return
+            self.epd_init_success = False
+            self.run_epd(self.init_epd, EPD_INIT_TIMEOUT)
+            if not self.epd_init_success:
+                return
+            try:
+                self.run_epd(self.draw_to_epd, EPD_DRAW_TIMEOUT)
+            finally:
+                self.run_epd(self.epd.sleep, EPD_DRAW_TIMEOUT)
+            logger.info("Overnight screen drawn")
+        except Exception as e:
+            logger.exception("Overnight screen failed: %s", e)
+
     def tick_tock(self):
         """
         Main loop for the clock functionality.
@@ -249,6 +279,9 @@ class Clock:
                             self.run_epd(self.epd.sleep, EPD_DRAW_TIMEOUT)
                         self.did_epd_init = False
                         logger.info("epd.sleep()....")
+                    if not self.drew_overnight:  # c_hour runs a few seconds ahead, so this can be reached twice
+                        self.drew_overnight = True
+                        self.show_overnight_screen()
                     while 2 <= int(dt.now().strftime("%-H")) <= 5:
                         logger.info("still sleeping... %s", dt.now().strftime('%-I:%M%p'))
                         sleep(300)
@@ -265,6 +298,7 @@ class Clock:
                             logger.info("EPD Initialized")
                     self.did_epd_init = True
 
+                self.drew_overnight = False
                 self.image_obj.clear_image()
                 if self.weather_info is None or self.weather_info[0] == "NA" or self.weather_refresh_loop_count >= self.loops_until_weather_refresh:
                     self.set_weather()
