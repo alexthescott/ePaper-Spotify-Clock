@@ -9,7 +9,7 @@
 <meta name="description" content="A Raspberry Pi desk clock with an e-paper screen that shows what you're playing on Spotify, the time and the weather.">
 <meta property="og:title" content="ePaper Spotify Clock">
 <meta property="og:description" content="A Raspberry Pi desk clock with an e-paper screen that shows what you're playing on Spotify, the time and the weather.">
-<meta property="og:image" content="https://alexthescott.github.io/ePaper-Spotify-Clock/images/listening.png">
+<meta property="og:image" content="https://alexthescott.github.io/ePaper-Spotify-Clock/images/songs/1.png">
 <style>
   @font-face { font-family: Clock; src: url(fonts/clock.woff) format("woff"); font-display: swap; }
   :root { color-scheme: light dark; --paper: #fff; --ink: #000; }
@@ -24,6 +24,7 @@
   h2 { font-size: 48px; }
   h3 { font-size: 32px; }
   p { margin: .75rem 0 0; max-width: 36rem; }
+  #hero:not([src]) { visibility: hidden; }
   img { display: block; width: 100%; height: auto; border: 3px solid var(--ink); }
   code, pre { font: .9375rem/1.6 ui-monospace, Menlo, Consolas, monospace; }
   pre { margin: 1.25rem 0 0; padding: 1rem; border: 3px solid; overflow-x: auto; }
@@ -75,7 +76,8 @@
       <noscript><p>Logging in from your clock? Turn on JavaScript, then reload this page.</p></noscript>
     </div>
     <div>
-      <img src="images/listening.png" width="1200" height="900" alt="The clock's screen. On the left, Me is listening to Night Drive Home by Paper Moons, from the playlist Road trip. On the right is the album art. Along the bottom: 64 degrees, Wed, Dec 30, and 2:15pm.">
+      <img id="hero" width="1200" height="900" alt="">
+      <noscript><style>#hero { display: none; }</style><img src="images/songs/1.png" width="1200" height="900" alt="The clock's screen, showing a song and its album art above the weather, date and time."></noscript>
     </div>
   </header>
 
@@ -83,12 +85,12 @@
     <h2>What it shows</h2>
     <div class="screens">
       <div>
-        <img src="images/two-people.png" width="1200" height="900" loading="lazy" alt="The screen split between two people. Me is listening to Night Drive Home by Paper Moons. You played Harbor Lights by The Quiet Hours 3 hours ago.">
+        <img src="images/two-people.png" width="1200" height="900" loading="lazy" alt="The screen split between two people. Alex is listening to I Punched Through The Wall by quickly, quickly. Emma played So Lonely by The Police 3 hours ago.">
         <h3>Two people</h3>
         <p>Share the screen with someone else. Each half shows a person's current or last song, and the playlist, album or artist they played it from.</p>
       </div>
       <div>
-        <img src="images/forecast.png" width="1200" height="900" loading="lazy" alt="The screen in white on black. The left half shows a song played 42 minutes ago. The right half lists the forecast for 7pm, 10pm, 1am and 4am.">
+        <img src="images/forecast.png" width="1200" height="900" loading="lazy" alt="The screen in white on black. The left half shows Nausicaä (Love Will Be Revealed) by Cameron Winter, played 42 minutes ago. The right half lists the forecast for 7pm, 10pm, 1am and 4am.">
         <h3>The forecast</h3>
         <p>When the music has been off for a while, the album art shrinks to make room for the hours ahead. After sunset, the whole screen can switch to white on black.</p>
       </div>
@@ -98,7 +100,7 @@
         <p>Spotify logins expire every 180 days. The clock shows a code to scan with your phone, so it never needs a keyboard.</p>
       </div>
     </div>
-    <p>The clock's own code drew these screens, using made-up music and weather.</p>
+    <p>The clock's own code drew these screens. The songs are ones I listen to, and the times and weather are made up.</p>
   </section>
 
   <section class="halves">
@@ -144,5 +146,7 @@ make setup</code></pre>
 </main>
 
 <script src="relay.js"></script>
+<script src="songs.js"></script>
+<script src="hero.js"></script>
 </body>
 </html>

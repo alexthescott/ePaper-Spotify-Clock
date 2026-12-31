@@ -73,6 +73,7 @@ If you're picking up this repo from a clone/fork made before this note was added
 	(The same logs are also kept in `cache/clock.log`.)
 - For local development/testing without ePaper hardware: `make local-test` (equivalent to `python3 main.py --local`), which renders to `test_output/clock_output.png` via the automatic hardware-unavailable fallback.
 - To run the tests: `make test`. They need no display, network or real credentials. The relay page's tests are skipped without Node.js.
+- To change the songs on the [project page](https://alexthescott.github.io/ePaper-Spotify-Clock/), edit the lists in `tools/site_screens.py` and run `.venv/bin/python tools/site_screens.py`. It needs the packages in `requirements-dev.txt`.
 
 ### 🔤 Fonts
 `ePaperFonts/Nintendo-DS-BIOS.ttf` includes extra glyphs (accented Latin, Cyrillic, Japanese, Korean) from [Galmuri9](https://github.com/quiple/galmuri), used under the SIL Open Font License (`ePaperFonts/Galmuri-LICENSE.txt`). `tools/extend_font.py` is the script that added them.

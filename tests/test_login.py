@@ -160,6 +160,13 @@ def test_relay_page_is_self_contained():
     assert "default-src 'none'" in page
 
 
+def test_project_page_songs_exist():
+    songs = json.loads((REPO / "docs/songs.js").read_text(encoding="utf-8").split("SONGS = ")[1].rstrip(";\n"))
+    assert songs and len({song["alt"] for song in songs}) == len(songs)
+    for song in songs:
+        assert (REPO / "docs" / song["src"]).is_file(), song["src"]
+
+
 # ---- Login server ----
 
 def test_scan_redirects_to_spotify(server):
