@@ -4,13 +4,14 @@ https://www.waveshare.com/wiki/4.2inch_e-Paper_Module
 """
 from datetime import datetime as dt
 from functools import lru_cache
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from lib.clock_logging import logger
 from lib.display_settings import display_settings
-from lib.text_layout import drawable, fits_on_a_line, join_words, pixel_font, split_am_pm, text_width, truncate, wrap_text
+from lib.song_layout import lay_out_song
+from lib.text_layout import drawable, pixel_font, split_am_pm, text_width, truncate
 
 WIDTH, HEIGHT = 400, 300
 BLACK, WHITE = 0, 255
@@ -83,53 +84,11 @@ class Draw:
         width = self.image_draw.textlength(text, font=font)
         self.image_draw.text((center_x - width // 2, y), text, font=font)
 
-    def _draw_lines(self, lines: List[str], x: int, y: int, font: ImageFont.FreeTypeFont, spacing: int) -> None:
-        for i, line in enumerate(lines):
-            self.image_draw.text((x, y + i * spacing), line, font=font)
-
     # ---- Music -----------------------------------------------------------------------------------
-    def draw_track_text(self, track_name: str, x: int, y: int) -> Tuple[int, int]:
-        """
-        Draws a track's name as large as it fits.
-
-        Returns:
-            The number of lines, and roughly how tall each one is.
-        """
-        track_name = drawable(track_name)
-
-        lines = join_words(self.DSfnt64, track_name.split(" "))
-        if len(lines) <= 2 and fits_on_a_line(self.DSfnt64, lines):
-            self._draw_lines(lines, x, y, self.DSfnt64, 43)
-            return len(lines), 55
-
-        lines = wrap_text(self.DSfnt32, track_name)
-        if sum(text_width(self.DSfnt32, line) for line in lines) <= 945:
-            self._draw_lines(lines, x, y, self.DSfnt32, 26)
-            return len(lines), 26
-
-        lines = wrap_text(self.DSfnt16, track_name)
-        self._draw_lines(lines, x, y + 5, self.DSfnt16, 12)
-        return len(lines), 13
-
-    def draw_artist_text(self, artist_name: str, track_line_count: int, track_height: int, x: int, bottom: int) -> None:
-        """Draws the artists as large as they fit between the track's name and bottom."""
-        artist_name = drawable(artist_name)
-
-        words = artist_name.split(" ")
-        track_leaves_room = track_line_count + len(words) <= 3 if track_height == 55 else track_line_count < 4
-        words_width = sum(text_width(self.DSfnt64, word) for word in words)
-        if len(words) <= 2 and words_width <= 366 and fits_on_a_line(self.DSfnt64, words) and track_leaves_room:
-            lines = join_words(self.DSfnt64, words)
-            self._draw_lines(lines, x, bottom - 42 * len(lines), self.DSfnt64, 43)
-            return
-
-        lines = wrap_text(self.DSfnt32, artist_name)
-        if sum(text_width(self.DSfnt32, line) for line in lines) <= 760 and track_line_count + len(lines) <= 6:
-            self._draw_lines(lines, x, bottom - 25 * len(lines), self.DSfnt32, 26)
-            return
-
-        lines = wrap_text(self.DSfnt16, artist_name)
-        self._draw_lines(lines, x, bottom - 12 * len(lines), self.DSfnt16, 12)
+    def draw_song(self, title: str, artists: str, x: int, top: int, bottom: int) -> None:
+        for block in lay_out_song(title, artists, top, bottom):
+            for i, line in enumerate(block.lines):
+                self.image_draw.text((x, block.line_y(i)), line, font=block.font())
 
     def draw_spot_context(self, context_type: str, context_text: str, x: int, y: int) -> None:
         """Names the playlist, album, artist or show that's playing, next to its icon."""

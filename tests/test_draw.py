@@ -64,8 +64,8 @@ def test_letters_stay_on_whole_pixels(draw):
 
 def test_separate_accents_are_combined(draw):
     composed, decomposed = Draw(), Draw()
-    composed.draw_track_text("Dvořák", 5, 26)
-    decomposed.draw_track_text(unicodedata.normalize("NFD", "Dvořák"), 5, 26)
+    composed.draw_song("Dvořák", "Dvořák", 5, 26, 190)
+    decomposed.draw_song(*[unicodedata.normalize("NFD", "Dvořák")] * 2, 5, 26, 190)
     assert composed.image_obj.tobytes() == decomposed.image_obj.tobytes()
 
 
@@ -121,7 +121,7 @@ def test_characters_the_font_lacks_are_left_out(text, drawn):
 def test_every_name_on_the_screen_is_drawable(draw):
     def screen(name):
         draw.clear_image()
-        draw.draw_artist_text(name, *draw.draw_track_text(name, 5, 26), 5, 190)
+        draw.draw_song(name, name, 5, 26, 190)
         draw.draw_spot_context("playlist", name, 25, 204)
         draw.detailed_weather_album_name(name)
         return draw.get_image_obj().tobytes()

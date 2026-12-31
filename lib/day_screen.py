@@ -84,8 +84,7 @@ class DayScreen:
 
     def _draw_listening(self, listening: Listening, x: int, name: str) -> None:
         is_named_elsewhere = listening.context_type in ("album", "show")
-        line_count, line_height = self.image.draw_track_text(listening.track_name, x, 26)
-        self.image.draw_artist_text(listening.artist_name, line_count, line_height, x, 210 if is_named_elsewhere else 190)
+        self.image.draw_song(listening.track_name, listening.artist_name, x, 26, 210 if is_named_elsewhere else 190)
         if not is_named_elsewhere:
             self.image.draw_spot_context(listening.context_type, listening.context_name, x + 20, 204)
         name_width, name_height = self.image.draw_name(name, x + 3, 0)

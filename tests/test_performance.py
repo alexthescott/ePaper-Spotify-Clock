@@ -138,7 +138,7 @@ def test_text_that_stays_on_screen_is_rendered_once(monkeypatch):
     monkeypatch.setattr(ImageFont.FreeTypeFont, "getmask2", lambda font, text, *args, **kwargs: rendered.append(text) or real(font, text, *args, **kwargs))
     draw = Draw()
     for _ in range(3):
-        draw.draw_track_text("Only Rendered Once", 5, 26)
+        draw.draw_song("Only Rendered Once", "Someone", 5, 26, 190)
     assert sorted(rendered) == sorted(set(rendered)) and rendered
 
 
