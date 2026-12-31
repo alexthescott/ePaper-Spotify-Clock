@@ -16,7 +16,7 @@ else
 PIP_V :=
 endif
 
-.PHONY: setup venv deps system-deps waveshare configs systemd local-test test reauth clean list
+.PHONY: setup venv deps system-deps waveshare configs systemd local-test test reauth update clean list
 
 # Lists all targets (derived from .PHONY, so keep that list current).
 list:
@@ -112,6 +112,15 @@ test: venv
 # Pass ARGS=--secondary for the second user.
 reauth: deps
 	$(PYTHON) -m lib.spotify_reauth $(ARGS)
+
+# Installs the newest version from GitHub, keeping this clock's settings, and
+# goes back to the old version if the new one doesn't draw to the display.
+update:
+ifeq ($(ON_PI),yes)
+	@tools/update.sh
+else
+	@echo "Skipping update: not running on Linux (ON_PI=$(ON_PI)). Run this target on the Pi."
+endif
 
 clean:
 	rm -rf $(VENV)
