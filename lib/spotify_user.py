@@ -30,6 +30,10 @@ REFRESH_TOKEN_LIFETIME_DAYS = 180
 # nothing is currently playing, which is not a failure).
 _FETCH_FAILED = object()
 
+# How often to look for a new song while one is playing. Spotify doesn't publish
+# its limits, but this is at most about 2,000 requests in a day of listening.
+SONG_CHECK_SECONDS = 30
+
 
 def _retry_with_backoff(
     exceptions: Tuple[type, ...],
@@ -40,7 +44,8 @@ def _retry_with_backoff(
     """
     Retry decorator with exponential backoff and jitter.
 
-    Honors `Retry-After` on 429s, backs off on 5xx, re-raises other 4xx immediately.
+    Backs off on 5xx and re-raises 4xx immediately. That includes 429s, where the
+    wait Spotify asks for can be hours: see SpotifyUser._note_rate_limit.
     Catches network-level errors listed in `exceptions` (e.g., ReadTimeout, ConnectionError).
     """
     def deco(fn):
@@ -52,10 +57,7 @@ def _retry_with_backoff(
                     return fn(*args, **kwargs)
                 except SpotifyException as e:
                     last = e
-                    if e.http_status == 429:
-                        retry_after = (e.headers or {}).get('Retry-After')
-                        wait = float(retry_after) if retry_after else base * (2 ** i)
-                    elif 500 <= (e.http_status or 0) < 600:
+                    if 500 <= (e.http_status or 0) < 600:
                         wait = min(cap, base * (2 ** i)) + random.uniform(0, 1)
                     else:
                         raise
@@ -107,6 +109,9 @@ class SpotifyUser:
     """ 
     Class to handle Spotify User Information needed for Clock()
     """
+    # Shared: Spotify counts all requests from one developer account together
+    limited_until: float = 0.0
+
     def __init__(self, name: str = "CHANGE_ME", single_user: bool = False, main_user: bool = True, connect: bool = True):
         self.ds = display_settings
         self.scope = "user-read-private user-read-recently-played user-read-playback-state user-read-currently-playing"
@@ -125,6 +130,9 @@ class SpotifyUser:
         self.token_obtained_at: Optional[float] = self._load_token_obtained_at()
         self.needs_reauth: bool = False
         self.sp = None
+        self.playing_uri: Optional[str] = None
+        self.song_ends_at: Optional[float] = None
+        self._last_context: Tuple[Optional[str], str] = (None, "")
         self.dt = None
         self.ctx_io = LocalJsonIO()
         self._network_ok: bool = True
@@ -230,9 +238,78 @@ class SpotifyUser:
         self.token_expires_at = token_info.get('expires_at')
         self._stamp_token_obtained()
         self.needs_reauth = False
-        self.sp = spotipy.Spotify(auth_manager=self.oauth, requests_timeout=10, retries=0)
+        self.sp = self._new_client()
         logger.info("%s's Spotify re-authorization complete", self.name)
         return True
+
+    def _new_client(self) -> spotipy.Spotify:
+        """
+        With its own session, spotipy turns every 429 and 5xx into a made-up 429
+        that has lost the Retry-After header. A plain session keeps the real one.
+        """
+        return spotipy.Spotify(auth_manager=self.oauth, requests_timeout=10, requests_session=requests.Session())
+
+    @staticmethod
+    def _note_rate_limit(e: SpotifyException) -> None:
+        """If Spotify said to slow down, stops all requests for as long as it asked."""
+        if e.http_status != 429:
+            return
+        try:
+            wait = max(1, int((e.headers or {}).get('Retry-After')))
+        except (TypeError, ValueError):
+            wait = 60
+        SpotifyUser.limited_until = time.time() + wait
+        logger.warning("Spotify asked us to slow down, so no requests for %d seconds", wait)
+
+    @staticmethod
+    def is_rate_limited() -> bool:
+        return time.time() < SpotifyUser.limited_until
+
+    def check_song(self) -> Tuple[bool, Optional[float]]:
+        """
+        One quick look at what's playing, between screen refreshes.
+
+        Returns:
+            Tuple[bool, Optional[float]]:
+                changed: whether it's a different song than the one on screen
+                next_check: seconds until it's worth looking again, or None if
+                    nothing is playing and it can wait for the next refresh
+        """
+        if not self.sp or self.needs_reauth:
+            return False, None
+        if self.is_rate_limited():
+            return False, SpotifyUser.limited_until - time.time()
+        self._ensure_fresh_token()
+        spotify_logger.disabled = True
+        try:
+            playing = self.sp.current_user_playing_track()
+        except SpotifyException as e:
+            self._note_rate_limit(e)
+            return False, SONG_CHECK_SECONDS
+        except Exception as e:
+            logger.info("Song check for %s failed: %s", self.name, type(e).__name__)
+            return False, SONG_CHECK_SECONDS
+        finally:
+            spotify_logger.disabled = False
+        shown = self.playing_uri
+        self._note_playing(playing)
+        return self.playing_uri not in (None, shown), self.next_song_check()
+
+    def _note_playing(self, playing: Optional[Dict[str, Any]]) -> None:
+        """Remembers which song is playing and when it should end."""
+        item = (playing or {}).get('item')
+        if not item or not playing.get('is_playing', True):
+            self.song_ends_at = None  # but keep the uri: resuming the same song isn't a change
+            return
+        self.playing_uri = item.get('uri')
+        left = (item.get('duration_ms') or 0) - (playing.get('progress_ms') or 0)
+        self.song_ends_at = time.time() + max(left, 0) / 1000
+
+    def next_song_check(self) -> Optional[float]:
+        """Seconds until the next check_song: just after the song should end, if that's sooner."""
+        if self.song_ends_at is None:
+            return None
+        return min(SONG_CHECK_SECONDS, max(self.song_ends_at - time.time(), 0) + 2)
 
     def update_spotipy_token(self):
         """
@@ -305,7 +382,7 @@ class SpotifyUser:
             return False
 
         self.needs_reauth = False
-        self.sp = spotipy.Spotify(auth_manager=self.oauth, requests_timeout=10, retries=0)
+        self.sp = self._new_client()
         logger.info("%s's Spotify access_token granted", self.name)
         return True
 
@@ -348,6 +425,7 @@ class SpotifyUser:
         if recent is _FETCH_FAILED:
             old_context = self.ctx_io.read_json_ctx(self.right_side)
             return self.get_stored_json_info(old_context)
+        self._note_playing(recent)
 
         if recent and recent['item']:
             return self.get_currently_playing_info(recent)
@@ -375,7 +453,7 @@ class SpotifyUser:
         if not self.sp:
             return _FETCH_FAILED
         self._ensure_fresh_token()
-        if self.needs_reauth:
+        if self.needs_reauth or self.is_rate_limited():
             return _FETCH_FAILED
         spotify_logger.disabled = True
         try:
@@ -389,6 +467,7 @@ class SpotifyUser:
             self._network_ok = True
             return result
         except SpotifyException as e:
+            self._note_rate_limit(e)
             if e.http_status == 401:
                 self.update_spotipy_token()
                 try:
@@ -530,13 +609,14 @@ class SpotifyUser:
         absorbed by the retry decorator. Returns None on unrecoverable failure so the
         caller can fall back to stored context instead of crashing the loop.
         """
-        if not self.sp:
+        if not self.sp or self.is_rate_limited():
             return None
         self._ensure_fresh_token()
         spotify_logger.disabled = True
         try:
             return self._fetch_recently_played()
         except SpotifyException as e:
+            self._note_rate_limit(e)
             if e.http_status == 401:
                 self.update_spotipy_token()
                 try:
@@ -622,13 +702,19 @@ class SpotifyUser:
 
         fetcher = context_fetchers.get(context_type)
 
-        if fetcher:
+        if self._last_context[0] == context_uri:  # the same playlist, song after song
+            return context_type, self._last_context[1]
+
+        if fetcher and not self.is_rate_limited():
             spotify_logger.disabled = True
             try:
                 context_name = fetcher(context_uri)['name']
-            except SpotifyException:
-                if context_type == 'playlist':
-                    context_name = "DJ"
+                self._last_context = (context_uri, context_name)
+            except SpotifyException as e:
+                self._note_rate_limit(e)
+                if context_type == 'playlist' and 400 <= (e.http_status or 0) < 500 and e.http_status != 429:
+                    context_name = "DJ"  # the one playlist Spotify won't describe
+                    self._last_context = (context_uri, context_name)
             except (ReadTimeout, requests.exceptions.ConnectionError) as e:
                 logger.warning("Context fetch for %s timed out: %s", context_type, type(e).__name__)
             finally:

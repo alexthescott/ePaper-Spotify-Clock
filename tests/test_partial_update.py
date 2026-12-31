@@ -95,6 +95,7 @@ def test_loop_ticks_each_minute_between_full_refreshes(panel, monkeypatch, dark)
         pass
     now = [datetime(2026, 12, 30, 16, 20, 10)]
     monkeypatch.setattr("lib.clock.dt", SimpleNamespace(now=lambda: now[0]))
+    monkeypatch.setattr("lib.clock.time", lambda: now[0].timestamp())
     clock = Clock()
     clock.epd, clock.local_run = panel, False
     events = []

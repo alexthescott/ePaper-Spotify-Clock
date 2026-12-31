@@ -24,6 +24,12 @@ REAUTH_WARNING_DAYS = 14
 EPD_INIT_TIMEOUT = 45
 EPD_DRAW_TIMEOUT = 120
 
+WEATHER_REFRESH_SECONDS = 15 * 60
+
+# A full refresh flashes the whole screen, so skipping through songs only
+# causes one a minute.
+MIN_SECONDS_BETWEEN_FULL_REFRESHES = 60
+
 class Clock:
     """
     Clock updates the screen with the current Spotify info, time, date, and weather on a regular loop.
@@ -43,8 +49,10 @@ class Clock:
         if not self.local_run:
             self.epd = epd4in2_V2.EPD() if self.ds.use_epd_lib_V2 else epd4in2.EPD()
         self.did_epd_init: bool = False
-        self.loops_until_weather_refresh: int = 5
-        self.weather_refresh_loop_count: int = 0
+        self.weather_updated_at: float = 0.0
+        self.last_full_refresh: float = 0.0
+        self.next_song_check: Optional[float] = None
+        self.song_changed: bool = False
         self.time_elapsed: float = 15.0
         self.old_time: Optional[dt] = None
         self.flip_to_dark: bool = self.ds.always_dark_mode
@@ -127,6 +135,54 @@ class Clock:
         woken = self.wake.wait(max(seconds, 0))
         self.wake.clear()
         return woken
+
+    def logged_in_users(self) -> List[SpotifyUser]:
+        return [user for user in (self.spotify_user_1, self.spotify_user_2) if user and user not in self.logged_out]
+
+    def plan_song_check(self) -> None:
+        """
+        Called after a full refresh, which has just fetched what's playing.
+        """
+        self.last_full_refresh = time()
+        self.song_changed = False
+        waits = [wait for wait in (user.next_song_check() for user in self.logged_in_users()) if wait is not None]
+        self.next_song_check = time() + min(waits) if waits else None
+
+    def check_songs(self) -> None:
+        """
+        Looks for a new song. Schedules the next look, unless nothing is playing.
+        """
+        waits = []
+        for user in self.logged_in_users():
+            changed, wait = user.check_song()
+            if changed:
+                logger.info("%s started a new song", user.name)
+                self.song_changed = True
+            if wait is not None:
+                waits.append(wait)
+        self.next_song_check = time() + min(waits) if waits else None
+
+    def wait(self, seconds: float) -> bool:
+        """
+        Sleeps, or returns True early if the screen needs a full refresh:
+        someone finished logging in, or a new song started.
+        """
+        until = time() + seconds
+        while True:
+            now = time()
+            if self.song_changed:
+                wake_at = self.last_full_refresh + MIN_SECONDS_BETWEEN_FULL_REFRESHES
+                if now >= wake_at:
+                    return True
+            else:
+                wake_at = self.next_song_check
+                if wake_at is not None and now >= wake_at:
+                    self.check_songs()
+                    continue
+            if now >= until:
+                return False
+            if self.pause((until if wake_at is None else min(until, wake_at)) - now):
+                return True
 
     def set_weather(self) -> None:
         """
@@ -266,7 +322,8 @@ class Clock:
                     self.did_epd_init = True
 
                 self.image_obj.clear_image()
-                if self.weather_info is None or self.weather_info[0] == "NA" or self.weather_refresh_loop_count >= self.loops_until_weather_refresh:
+                if self.weather_info is None or self.weather_info[0] == "NA" or time() - self.weather_updated_at >= WEATHER_REFRESH_SECONDS:
+                    self.weather_updated_at = time()
                     self.set_weather()
                     self.set_sunset_info()
                     if self.ds.detailed_weather_forecast and self.draw_detailed_weather:
@@ -295,6 +352,8 @@ class Clock:
                         logger.info("\tSaving Image Locally")
                         self.save_local_file()
 
+                self.plan_song_check()
+
                 # Look @ start variable above. find out how long it takes to compute our image
                 stop = time()
 
@@ -304,7 +363,7 @@ class Clock:
                     # 6:00am - 10:59pm update screen every 3 minutes
                     logger.info("\t%.2f\tseconds per loop\tsleeping for %d seconds", round(self.time_elapsed, 2), int(remaining_time/1+120))
                     if not self.ds.partial_update:
-                        self.pause(2+remaining_time+120)
+                        self.wait(2+remaining_time+120)
                     else:
                         # Create new time image, push to display, full update after 2 partials
                         partial_update_count = 0
@@ -314,10 +373,10 @@ class Clock:
 
                             if partial_update_count < 2:
                                 logger.info("\t%s sleep, partial_update", round(sec_left, 2))
-                                woken = self.pause(sec_left)
+                                woken = self.wait(sec_left)
                             else:
                                 logger.info("\t%.2f\tseconds per loop\tsleeping for %d seconds", round(self.time_elapsed, 2), int(remaining_time/1+120))
-                                woken = self.pause(sec_left-self.time_elapsed)
+                                woken = self.wait(sec_left-self.time_elapsed)
                             if woken:
                                 break
 
@@ -331,10 +390,7 @@ class Clock:
                 elif c_hour >= 23 or c_hour < 2:
                     # 11:00pm - 1:59am update screen every 5ish minutes
                     logger.info("\t%.2f\tseconds per loop\tsleeping for %d seconds", round(self.time_elapsed, 2), int(remaining_time+240))
-                    self.pause(2+remaining_time+240)
-
-                # Increment counter for Weather requests
-                self.weather_refresh_loop_count = 0 if self.weather_refresh_loop_count == self.loops_until_weather_refresh else self.weather_refresh_loop_count + 1
+                    self.wait(2+remaining_time+240)
             except Exception as e:
                 logger.exception("tick_tock iteration failed: %s — sleeping 30s and retrying", e)
                 sleep(30)
