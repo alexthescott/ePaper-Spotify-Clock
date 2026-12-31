@@ -81,7 +81,7 @@ If you're picking up this repo from a clone/fork made before this note was added
 Spotify logins expire **180 days after you authorize the app**, however often the clock refreshes its access token. When that happens, the clock shows a QR code:
 
 <p align="center">
-	<img src="spotify_epaper_login.png" width="400">
+	<img src="docs/images/login.png" width="400">
 </p>
 
 1. Scan the code with a phone on the **same Wi-Fi as the clock**.

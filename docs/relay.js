@@ -35,7 +35,8 @@ if (typeof document !== "undefined") {
     document.getElementById("intro").hidden = true;
     document.getElementById("forward").hidden = false;
     location.replace(target);
-  } else if (location.search) {
+  } else if (/[?&](state|code|error)=/.test(location.search)) {
+    // Other parameters, such as ones added by link trackers, still get the project page.
     document.getElementById("intro").hidden = true;
     document.getElementById("invalid").hidden = false;
   }

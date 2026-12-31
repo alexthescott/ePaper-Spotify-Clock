@@ -151,9 +151,13 @@ def test_relay_and_server_agree_on_local_addresses(ip):
 
 
 def test_relay_page_is_self_contained():
+    """Login codes are in this page's URL, so it must not load anything from elsewhere."""
     page = (REPO / "docs/index.html").read_text()
-    assert re.findall(r'(?:src|srcset)="([^"]+)"', page) == ["relay.js"]
-    assert "Content-Security-Policy" in page
+    files = re.findall(r'src(?:set)?="([^"]+)"', page) + re.findall(r"url\(([^)]+)\)", page)
+    assert "relay.js" in files
+    for file in files:
+        assert (REPO / "docs" / file).is_file(), file
+    assert "default-src 'none'" in page
 
 
 # ---- Login server ----

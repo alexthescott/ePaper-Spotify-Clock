@@ -4,31 +4,145 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>ePaper Spotify Clock login</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<title>ePaper Spotify Clock</title>
+<meta name="description" content="A Raspberry Pi desk clock with an e-paper screen that shows what you're playing on Spotify, the time and the weather.">
+<meta property="og:title" content="ePaper Spotify Clock">
+<meta property="og:description" content="A Raspberry Pi desk clock with an e-paper screen that shows what you're playing on Spotify, the time and the weather.">
+<meta property="og:image" content="https://alexthescott.github.io/ePaper-Spotify-Clock/images/listening.png">
 <style>
-  :root { color-scheme: light dark; }
-  body { font: 1.125rem/1.5 system-ui, sans-serif; max-width: 32rem; margin: 0 auto; padding: 3rem 1.5rem; }
-  h1 { font-size: 1.5rem; line-height: 1.25; margin: 0 0 1rem; }
-  .button { display: inline-block; padding: .75rem 1.25rem; border: 2px solid; border-radius: .5rem; color: inherit; font-weight: 600; text-decoration: none; }
+  @font-face { font-family: Clock; src: url(fonts/clock.woff) format("woff"); font-display: swap; }
+  :root { color-scheme: light dark; --paper: #fff; --ink: #000; }
+  @media (prefers-color-scheme: dark) { :root { --paper: #000; --ink: #fff; } }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 1.0625rem/1.55 system-ui, sans-serif; }
+  a { color: inherit; text-underline-offset: .15em; }
+  a:focus-visible, pre:focus-visible { outline: 3px solid; outline-offset: 3px; }
+  h1, h2, h3 { font-family: Clock, system-ui, sans-serif; font-weight: 400; line-height: 1; margin: 0; }
+  h1 { font-size: 64px; }
+  h2 { font-size: 48px; }
+  h3 { font-size: 32px; }
+  p { margin: .75rem 0 0; max-width: 36rem; }
+  img { display: block; width: 100%; height: auto; border: 3px solid var(--ink); }
+  code, pre { font: .9375rem/1.6 ui-monospace, Menlo, Consolas, monospace; }
+  pre { margin: 1.25rem 0 0; padding: 1rem; border: 3px solid; overflow-x: auto; }
+  .button { display: inline-block; margin-top: .75rem; padding: .7rem 1.1rem; background: var(--ink); color: var(--paper); font-weight: 600; text-decoration: none; }
+
+  /* Rules and halves follow the clock's own screen */
+  .message { max-width: 36rem; margin: 0 auto; padding: 3rem 1.25rem; }
+  #intro > * { max-width: 72rem; margin: 0 auto; padding: 3rem 1.25rem; border-bottom: 3px solid var(--ink); }
+  #intro > :last-child { border-bottom: 0; }
+  header > * + *, .halves > * + * { margin-top: 3rem; }
+  .screens { display: grid; gap: 2.5rem; margin-top: 2rem; }
+  .screens h3 { margin-top: 1rem; }
+  .screens p { margin-top: .5rem; }
+  table { border-collapse: collapse; margin-top: 1.25rem; width: 100%; }
+  th, td { text-align: left; vertical-align: top; padding: .6rem 1rem .6rem 0; border-top: 1px solid; }
+  th { font-weight: 600; width: 40%; }
+  ul { margin: 1rem 0 0; padding-left: 1.2rem; }
+  li + li { margin-top: .4rem; }
+  @media (min-width: 52rem) {
+    #intro > header, #intro > .halves { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding-block: 0; }
+    header > *, .halves > * { padding-block: 3.5rem; margin-top: 0 !important; }
+    header > :first-child, .halves > :first-child { padding-right: 2.5rem; border-right: 3px solid var(--ink); }
+    header > :last-child, .halves > :last-child { padding-left: 2.5rem; min-width: 0; }
+    header > * { align-content: center; }
+    .screens { grid-template-columns: 1fr 1fr 1fr; gap: 2rem; }
+  }
+  @media (max-width: 30rem) { h1 { font-size: 48px; } h2 { font-size: 32px; } }
 </style>
 </head>
 <body>
-<main id="intro">
-  <h1>ePaper Spotify Clock</h1>
-  <p>This page passes a Spotify login back to the clock on your Wi-Fi. To use it, scan the code on your clock.</p>
-  <p><a href="https://github.com/alexthescott/ePaper-Spotify-Clock">About the clock</a></p>
-  <noscript><p>Turn on JavaScript to finish logging in.</p></noscript>
-</main>
-<main id="forward" hidden>
+
+<main id="forward" class="message" hidden>
   <h1>Sending your login to the clock</h1>
   <p>If nothing happens, check that this phone is on the same Wi-Fi as the clock, then tap the button.</p>
   <p><a class="button" id="finish" href="#">Finish on my clock</a></p>
 </main>
-<main id="invalid" hidden>
+
+<main id="invalid" class="message" hidden>
   <h1>This login link isn't valid</h1>
   <p>Scan the code on your clock to start again.</p>
 </main>
+
+<main id="intro">
+  <header>
+    <div>
+      <h1>ePaper Spotify Clock</h1>
+      <p>A desk clock that shows what you're playing on Spotify, along with the time, date and weather. It runs on a Raspberry Pi with a 4.2-inch e-paper screen, so there's no glow, and the picture stays put between updates.</p>
+      <p><a class="button" href="https://github.com/alexthescott/ePaper-Spotify-Clock">See the code and build guide</a></p>
+      <noscript><p>Logging in from your clock? Turn on JavaScript, then reload this page.</p></noscript>
+    </div>
+    <div>
+      <img src="images/listening.png" width="1200" height="900" alt="The clock's screen. On the left, Me is listening to Night Drive Home by Paper Moons, from the playlist Road trip. On the right is the album art. Along the bottom: 64 degrees, Wed, Dec 30, and 2:15pm.">
+    </div>
+  </header>
+
+  <section>
+    <h2>What it shows</h2>
+    <div class="screens">
+      <div>
+        <img src="images/two-people.png" width="1200" height="900" loading="lazy" alt="The screen split between two people. Me is listening to Night Drive Home by Paper Moons. You played Harbor Lights by The Quiet Hours 3 hours ago.">
+        <h3>Two people</h3>
+        <p>Share the screen with someone else. Each half shows a person's current or last song, and the playlist, album or artist they played it from.</p>
+      </div>
+      <div>
+        <img src="images/forecast.png" width="1200" height="900" loading="lazy" alt="The screen in white on black. The left half shows a song played 42 minutes ago. The right half lists the forecast for 7pm, 10pm, 1am and 4am.">
+        <h3>The forecast</h3>
+        <p>When the music has been off for a while, the album art shrinks to make room for the hours ahead. After sunset, the whole screen can switch to white on black.</p>
+      </div>
+      <div>
+        <img src="images/login.png" width="1200" height="900" loading="lazy" alt="The left half of the screen shows a QR code labeled Scan on this Wi-Fi to log in. The right half shows the forecast.">
+        <h3>Logging back in</h3>
+        <p>Spotify logins expire every 180 days. The clock shows a code to scan with your phone, so it never needs a keyboard.</p>
+      </div>
+    </div>
+    <p>The clock's own code drew these screens, using made-up music and weather.</p>
+  </section>
+
+  <section class="halves">
+    <div>
+      <h2>A day on the clock</h2>
+      <table>
+        <tr><th scope="row">6am to 11pm</th><td>Updates about every 3 minutes</td></tr>
+        <tr><th scope="row">11pm to 2am</th><td>Updates about every 5 minutes</td></tr>
+        <tr><th scope="row">2am to 6am</th><td>The screen sleeps</td></tr>
+      </table>
+    </div>
+    <div>
+      <h2>What you need</h2>
+      <ul>
+        <li>A Raspberry Pi. This one runs on a Zero 2 W.</li>
+        <li><a href="https://www.waveshare.com/product/4.2inch-e-paper-module.htm">Waveshare's 4.2-inch e-paper module</a></li>
+        <li>An app in the <a href="https://developer.spotify.com/dashboard">Spotify developer dashboard</a>, one for each person</li>
+        <li>A free <a href="https://home.openweathermap.org/api_keys">OpenWeatherMap key</a></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="halves">
+    <div>
+      <h2>Set it up</h2>
+      <p>On the Pi, download the code and install everything it needs:</p>
+      <pre tabindex="0"><code>git clone https://github.com/alexthescott/ePaper-Spotify-Clock
+cd ePaper-Spotify-Clock
+make setup</code></pre>
+      <p>Then add your keys and log in to Spotify. The <a href="https://github.com/alexthescott/ePaper-Spotify-Clock#-install-guide">install guide</a> covers each step.</p>
+      <p>No Pi yet? <code>make local-test</code> draws the screen to an image on your computer.</p>
+    </div>
+    <div>
+      <h2>Why logins pass through here</h2>
+      <p>Spotify won't send a login straight to a clock on your home network, so it sends your phone to this page, which forwards it to your clock.</p>
+      <p>The page doesn't store logins or keep a list of clocks, and it only forwards to addresses on a private network. You can <a href="https://github.com/alexthescott/ePaper-Spotify-Clock/blob/main/docs/relay.js">read the script</a> or <a href="https://github.com/alexthescott/ePaper-Spotify-Clock#hosting-your-own-page">host your own copy</a>.</p>
+    </div>
+  </section>
+
+  <footer>
+    <p>A personal project by <a href="https://github.com/alexthescott">Alex Scott</a>. Not made or endorsed by Spotify.</p>
+  </footer>
+</main>
+
 <script src="relay.js"></script>
 </body>
 </html>
