@@ -2,7 +2,7 @@ import os
 import threading
 from datetime import date, time as datetime_time, timedelta, datetime as dt
 from time import time, sleep
-from typing import Optional
+from typing import List, Optional
 
 from lib.album_art import AlbumArt
 from lib.clock_logging import logger
@@ -12,11 +12,15 @@ from lib.display_settings import DisplaySettings, display_settings
 from lib.draw import Draw
 from lib.logins import Logins
 from lib.overnight import Forecast, draw_night_time, draw_overnight
+from lib.phone_server import PhoneServer
+from lib.phone_site import PhoneSite
+from lib.restart import restart
 from lib.schedule import (
-    LOGIN_CODE_HIDDEN_HOUR, MIN_SECONDS_BETWEEN_FULL_REFRESHES, MUSIC_GRACE_SECONDS, NIGHT_END_HOUR, NIGHT_REDRAW_SECONDS,
-    NIGHT_RETRY_SECONDS, NIGHT_START_HOUR, RETRY_SECONDS, TICKS_PER_FULL_REFRESH, WEATHER_REFRESH_SECONDS)
+    LOGIN_CODE_HIDDEN_HOUR, MIN_SECONDS_BETWEEN_FULL_REFRESHES, MUSIC_GRACE_SECONDS, NIGHT_REDRAW_SECONDS,
+    NIGHT_RETRY_SECONDS, RETRY_SECONDS, TICKS_PER_FULL_REFRESH, WEATHER_REFRESH_SECONDS)
 from lib.song_watch import SongWatch
 from lib.spotify_user import SpotifyUser
+from lib.startup_address import StartupAddress
 from lib.weather import NO_TEMPERATURES, SunsetTime, Temperatures, Weather, is_dark_out
 
 
@@ -43,13 +47,20 @@ class Clock:
         self.users = [SpotifyUser(self.ds.name_1, self.ds.single_user)]
         if not self.ds.single_user:
             self.users.append(SpotifyUser(self.ds.name_2, self.ds.single_user, main_user=False))
-        self.wake: threading.Event = threading.Event()  # set when someone finishes logging in
+        self.wake: threading.Event = threading.Event()  # set when someone logs in, or uses the settings page
         self.logins: Logins = Logins(self.users, on_success=self.wake.set)
         self.songs: SongWatch = SongWatch(self.logins)
+        self.phone_site: PhoneSite = PhoneSite(is_first_start=False, on_change=self.wake.set)
+        self.address: StartupAddress = StartupAddress(self.phone_site, self.logins)
+
+    def start_settings_page(self) -> None:
+        """Lets phones on the same network change the settings, unless that's turned off."""
+        if self.ds.settings_page:
+            PhoneServer(self.phone_site).start()
 
     # ---- Waiting ----------------------------------------------------------------------------------
     def pause(self, seconds: float) -> bool:
-        """Sleeps, or returns True early if someone finishes logging in."""
+        """Sleeps, or returns True early if someone logs in or uses the settings page."""
         woken = self.wake.wait(max(seconds, 0))
         self.wake.clear()
         return woken
@@ -57,12 +68,16 @@ class Clock:
     def wait(self, seconds: float) -> bool:
         """
         Sleeps, or returns True early if the screen needs a full refresh:
-        someone finished logging in, a new song started, or it's time for the
+        someone logged in or opened the settings page, a new song started, the
+        settings page's address was up for long enough, or it's time for the
         night screen because the music stopped a while ago.
         """
         until = time() + seconds
         while True:
             now = time()
+            if self.address.seconds_left() <= 0:
+                self.address.was_drawn(False)  # it ends one wait, even if the next drawing fails
+                return True
             if self._is_moon_due():
                 return True
             if self.songs.has_new_song:
@@ -86,6 +101,7 @@ class Clock:
         """When the next thing wait() looks out for can happen, or until if that's sooner."""
         song_event = self._next_song_refresh() if self.songs.has_new_song else self.songs.next_check
         moon_event = self.music_grace_ends()
+        until = min(until, now + self.address.seconds_left())
         return min([until] + [event for event in (song_event, moon_event) if event is not None and event > now])
 
     # ---- Weather ----------------------------------------------------------------------------------
@@ -135,9 +151,11 @@ class Clock:
         for a while. A login code stays up for the first part of it.
         """
         now = dt.now()
-        if NIGHT_END_HOUR <= now.hour < NIGHT_START_HOUR:
+        if self.phone_site.access.code() or self.address.find():
             return False
-        if self.logins.logged_out and not LOGIN_CODE_HIDDEN_HOUR <= now.hour < NIGHT_END_HOUR:
+        if self.ds.night_end_hour <= now.hour < self.ds.night_start_hour:
+            return False
+        if self.logins.logged_out and not LOGIN_CODE_HIDDEN_HOUR <= now.hour < self.ds.night_end_hour:
             return False
         return time() >= self.music_grace_ends()
 
@@ -203,14 +221,14 @@ class Clock:
             if self.get_time_str() == self.night_time:  # or the minute changed while drawing
                 self.wait(61 - now.second)
             return
-        if now.hour < NIGHT_END_HOUR:
-            changes_at = dt.combine(now.date(), datetime_time(NIGHT_END_HOUR))
+        if now.hour < self.ds.night_end_hour:
+            changes_at = dt.combine(now.date(), datetime_time(self.ds.night_end_hour))
         else:
             changes_at = dt.combine(now.date() + timedelta(days=1), datetime_time.min)  # midnight
         self.wait(min(NIGHT_RETRY_SECONDS, (changes_at - now).total_seconds() + 1))
 
     def _coming_days_forecast(self, now: dt) -> Optional[Forecast]:
-        is_evening = now.hour >= NIGHT_END_HOUR
+        is_evening = now.hour >= self.ds.night_end_hour
         try:
             return self.weather.get_forecast(now.date() + timedelta(days=1 if is_evening else 0))
         except Exception as e:
@@ -224,6 +242,8 @@ class Clock:
         the process. A display that hangs still ends it (see lib/display.py).
         """
         while True:
+            if self.phone_site.is_finished():
+                restart()
             try:
                 self.is_night_mode = self.is_night()
                 if self.is_night_mode:
@@ -244,8 +264,9 @@ class Clock:
         time_str = self.format_time(dt.now() + timedelta(seconds=self.time_elapsed))
         logger.info("Time: %s", time_str)
         self._log_open_files()
-        self.build_image(time_str)
+        addresses = self.build_image(time_str)
         self.display.show(self.image_obj.get_image_obj())
+        self.address.was_drawn(bool(addresses))
         self.last_full_refresh = time()
         self.songs.restart()
         self.time_elapsed = time() - start
@@ -274,12 +295,18 @@ class Clock:
         except OSError:
             pass  # not on Linux
 
-    def build_image(self, time_str: Optional[str] = None) -> None:
-        """Draws the day's screen on a cleared image. The time defaults to the current one."""
+    def build_image(self, time_str: Optional[str] = None) -> List[str]:
+        """
+        Draws the day's screen on a cleared image. The time defaults to the
+        current one. Returns the settings page's addresses, if they're on it.
+        """
         self.logins.update()
         self._fill_in_weather()
-        screen = DayScreen(self.image_obj, self.album_art, self.weather, self.logins, self.flip_to_dark)
+        code = self.phone_site.access.code()
+        addresses = [] if code else self.address.find()
+        screen = DayScreen(self.image_obj, self.album_art, self.weather, self.logins, self.flip_to_dark, code, addresses)
         screen.draw(time_str or self.get_time_str(), self.weather_info)
+        return addresses
 
     def show_once(self) -> None:
         self.build_image()

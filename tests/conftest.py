@@ -6,6 +6,7 @@ throwaway directory with dummy keys: tests never see real keys or tokens.
 import json
 import os
 import shutil
+import socketserver
 import sys
 import tempfile
 import time
@@ -44,6 +45,7 @@ def offline(monkeypatch):
         raise requests.exceptions.ConnectionError("network is off in tests")
     monkeypatch.setattr(requests.Session, "request", refuse)
     monkeypatch.setattr("lib.spotify_user.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(socketserver.BaseServer.serve_forever, "__defaults__", (0.01,))  # so servers stop quickly
     shutil.rmtree("cache", ignore_errors=True)
     os.makedirs("cache")
 

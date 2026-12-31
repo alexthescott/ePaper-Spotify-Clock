@@ -1,6 +1,6 @@
 """Draws the clock's normal screen: music, cover or forecast, and the bottom bar."""
 import re
-from typing import Optional
+from typing import Optional, Sequence
 
 from PIL import Image
 
@@ -9,6 +9,7 @@ from lib.clock_logging import logger
 from lib.display_settings import display_settings
 from lib.draw import Draw
 from lib.logins import Logins
+from lib.setup_screen import draw_settings_address, draw_settings_code
 from lib.spotify_user import Listening, SpotifyUser
 from lib.weather import Temperatures, Weather
 
@@ -29,13 +30,16 @@ def minutes_idle(time_since: str) -> Optional[int]:
 
 class DayScreen:
     """One drawing of the day's screen, on an image that has just been cleared."""
-    def __init__(self, image: Draw, album_art: AlbumArt, weather: Weather, logins: Logins, is_dark: bool):
+    def __init__(self, image: Draw, album_art: AlbumArt, weather: Weather, logins: Logins, is_dark: bool,
+                 settings_code: Optional[str] = None, addresses: Sequence[str] = ()):
         self.ds = display_settings
         self.image = image
         self.album_art = album_art
         self.weather = weather
         self.logins = logins
         self.is_dark = is_dark
+        self.settings_code = settings_code  # to show while someone opens the settings page
+        self.addresses = addresses  # of the settings page, to show after the clock is plugged in
 
     def draw(self, time_str: str, temperatures: Optional[Temperatures]) -> None:
         self.image.draw_date_time_temp(temperatures, time_str, self.logins.expiry_warning_days())
@@ -45,6 +49,11 @@ class DayScreen:
         else:
             for user, x in zip(self.logins.users, (LEFT_X, RIGHT_X)):
                 self._draw_user(user, x)
+        on_right = self.ds.album_art_right_side or not self.ds.single_user
+        if self.settings_code:
+            draw_settings_code(self.image, self.settings_code, on_right)
+        elif self.addresses:
+            draw_settings_address(self.image, self.addresses, on_right, self.is_dark)
         if self.is_dark:
             self.image.dark_mode_flip()
 

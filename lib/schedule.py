@@ -1,7 +1,8 @@
 """When the clock does things. Hours are on a 24-hour clock."""
 
 # At night the clock shows the moon instead, except while someone is listening
-# and for a while after they stop.
+# and for a while after they stop. These are the hours until someone picks others
+# on the settings page, which saves them in config/display_settings.json.
 NIGHT_START_HOUR = 21
 NIGHT_END_HOUR = 6  # dark mode ends here too
 MUSIC_GRACE_SECONDS = 15 * 60
@@ -12,6 +13,11 @@ LOGIN_CODE_HIDDEN_HOUR = 2
 
 # Dark mode starts this long after sunset
 DARK_AFTER_SUNSET_SECONDS = 24 * 60
+
+# After the Pi is plugged in, the settings page's address shows for a while. A
+# Pi Zero can need a few minutes to start and join the Wi-Fi
+ADDRESS_SECONDS = 2 * 60
+JUST_PLUGGED_IN_SECONDS = 5 * 60
 
 WEATHER_REFRESH_SECONDS = 15 * 60
 

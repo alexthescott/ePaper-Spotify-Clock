@@ -33,8 +33,10 @@ Position = Tuple[float, float]
 @lru_cache(maxsize=1)
 def login_code(url: str) -> Image.Image:
     import qrcode  # rarely needed, and slow to load on a Pi Zero
-    code = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L, box_size=5, border=4)
+    code = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L, border=4)
     code.add_data(url)
+    code.make()
+    code.box_size = 5 if code.version <= 2 else 4  # so that longer addresses still fit
     return code.make_image().convert("L")
 
 
@@ -80,7 +82,7 @@ class Draw:
     def draw_user_time_ago(self, text: str, x: float, y: float) -> None:
         self.image_draw.text((x, y), text, font=self.DSfnt16)
 
-    def _draw_centered(self, text: str, center_x: int, y: float, font: ImageFont.FreeTypeFont) -> None:
+    def draw_centered(self, text: str, center_x: int, y: float, font: ImageFont.FreeTypeFont) -> None:
         width = self.image_draw.textlength(text, font=font)
         self.image_draw.text((center_x - width // 2, y), text, font=font)
 
@@ -118,7 +120,7 @@ class Draw:
 
     def draw_forecast_title(self) -> None:
         """Heads the detailed weather when there's no album to name."""
-        self._draw_centered("Forecast", RIGHT_CENTER if self.ds.album_art_right_side else LEFT_CENTER, 10, self.DSfnt32)
+        self.draw_centered("Forecast", RIGHT_CENTER if self.ds.album_art_right_side else LEFT_CENTER, 10, self.DSfnt32)
 
     def draw_detailed_weather_information(self, forecast: Optional[dict]) -> None:
         """Lists the coming hours, from {"11PM": {"temp": 61, "desc_icon_id": "03n"}, ...}."""
@@ -177,7 +179,7 @@ class Draw:
         date_str = dt.now().strftime("%a, %b %-d")
         date_y = 239 + self.DSfnt32.size / 1.3
         if reauth_days_left is None:
-            self._draw_centered(date_str, center_x, date_y, self.DSfnt32)
+            self.draw_centered(date_str, center_x, date_y, self.DSfnt32)
         else:
             self._draw_reauth_banner(reauth_days_left, date_str, center_x, date_y)
 
@@ -188,12 +190,12 @@ class Draw:
         x = center_x - width // 2
         self.image_draw.rectangle([x - 5, y - 3, x + width + 5, y + height + 3], fill=BLACK)
         self.image_draw.text((x, y), label, font=self.DSfnt32, fill=WHITE)
-        self._draw_centered(date_str, center_x, y - 7 - height, self.DSfnt32)
+        self.draw_centered(date_str, center_x, y - 7 - height, self.DSfnt32)
 
     def _draw_temperatures(self, position: Position, temperatures: Optional[tuple]) -> None:
         """The temperature now, with the coming days' high above their low beside it."""
         now, high, low = map(str, temperatures or ("NA", "NA", "NA"))
-        unit = self._unit() if temperatures else ""
+        unit = self._unit() if temperatures and now else ""
         x, y = position
         now_width = self.image_draw.textlength(now, font=self.DSfnt64)
         self.image_draw.text((x, y), now, font=self.DSfnt64)
@@ -255,15 +257,15 @@ class Draw:
         """
         center_x = self._draw_login_heading(name, on_right, status)
         if url is None:
-            self._draw_centered("No login code", center_x, 80, self.DSfnt32)
-            self._draw_centered("Check the clock's Wi-Fi", center_x, 116, self.DSfnt16)
+            self.draw_centered("No login code", center_x, 80, self.DSfnt32)
+            self.draw_centered("Check the clock's Wi-Fi", center_x, 116, self.DSfnt16)
             return
 
         code = login_code(url)
         if dark_mode:
             code = ImageOps.invert(code)
         self.image_obj.paste(code.convert(self.image_mode), (center_x - code.width // 2, 35))
-        self._draw_centered("Scan on this Wi-Fi to log in", center_x, 205, self.DSfnt16)
+        self.draw_centered("Scan on this Wi-Fi to log in", center_x, 205, self.DSfnt16)
 
     def draw_login_queued(self, name: str, first_name: str, on_right: bool, status: str = "login expired") -> None:
         """
@@ -271,6 +273,6 @@ class Draw:
         Two codes side by side would make it easy to scan the wrong one.
         """
         center_x = self._draw_login_heading(name, on_right, status)
-        self._draw_centered("Up next", center_x, 80, self.DSfnt32)
-        self._draw_centered("Code appears here after", center_x, 116, self.DSfnt16)
-        self._draw_centered(f"{first_name} logs in", center_x, 134, self.DSfnt16)
+        self.draw_centered("Up next", center_x, 80, self.DSfnt32)
+        self.draw_centered("Code appears here after", center_x, 116, self.DSfnt16)
+        self.draw_centered(f"{first_name} logs in", center_x, 134, self.DSfnt16)

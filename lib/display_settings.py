@@ -1,6 +1,7 @@
 import json
 
 from lib.clock_logging import logger
+from lib.schedule import NIGHT_END_HOUR, NIGHT_START_HOUR
 
 # Where Spotify sends a phone after login (served from docs/ by GitHub Pages).
 # Must match a redirect URI in the Spotify app's settings exactly.
@@ -24,7 +25,12 @@ class DisplaySettings:
         self.load_single_user_settings(settings["single_user_settings"])
         self.load_clock_names(settings["clock_names"])
         self.load_weather_settings(settings["weather_settings"])
-        # optional, for people hosting their own copy of docs/
+        # The rest are optional
+        night = settings.get("night_settings", {})
+        self.night_start_hour = night.get("start_hour", NIGHT_START_HOUR)
+        self.night_end_hour = night.get("end_hour", NIGHT_END_HOUR)
+        self.settings_page = settings.get("phone_settings", {}).get("settings_page", True)
+        # for people hosting their own copy of docs/
         self.reauth_page = settings.get("spotify_settings", {}).get("reauth_page", DEFAULT_REAUTH_PAGE)
 
     def load_main_settings(self, main_settings: dict) -> None:

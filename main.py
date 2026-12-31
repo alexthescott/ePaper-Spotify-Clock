@@ -5,6 +5,10 @@ import sys
 
 from lib.clock import Clock
 from lib.clock_logging import enable_console_logging, logger
+from lib.display import Display
+from lib.first_start import FirstStart
+from lib.restart import restart
+from lib.settings_file import is_set_up
 
 
 def parse_args() -> argparse.Namespace:
@@ -29,12 +33,18 @@ def main() -> None:
         enable_console_logging()
     sys.excepthook = log_uncaught
 
+    keeps_running = args.clock or not args.local and Display().is_connected()
+    if keeps_running and not is_set_up():
+        FirstStart().run()
+        restart()
+
     clock = Clock()
     if args.local:
         clock.display.disconnect()
-    if args.local or not (args.clock or clock.display.is_connected()):
+    if not keeps_running:
         clock.show_once()
     else:
+        clock.start_settings_page()
         clock.tick_tock()
 
 

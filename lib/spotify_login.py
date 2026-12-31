@@ -85,6 +85,14 @@ class SpotifyLogin:
         except (json.JSONDecodeError, OSError):
             return None
 
+    def is_saved(self) -> bool:
+        return os.path.exists(self.cache_path)
+
+    def forget(self) -> None:
+        for path in (self.cache_path, self.meta_path):
+            if os.path.exists(path):
+                os.remove(path)
+
     def _stamp_obtained(self) -> None:
         """
         Records that a brand-new refresh token was just issued. Only call this

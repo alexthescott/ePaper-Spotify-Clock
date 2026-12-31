@@ -336,7 +336,7 @@ def test_busy_port_keeps_the_clock_running(make_clock, monkeypatch):
 def test_expiry_countdown_still_shows_for_the_other_user(make_clock):
     clock = make_clock(single_user=False, logged_out=(1,))
     assert clock.logins.expiry_warning_days() is None
-    clock.users[1].login.obtained_at = time.time() - 175 * 86400
+    clock.users[1].login.obtained_at = time.time() - 175.5 * 86400
     assert clock.logins.expiry_warning_days() == 4
 
 

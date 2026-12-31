@@ -63,6 +63,27 @@ def get_lan_ip() -> Optional[str]:
     return ip if is_local(ip) and not ip.startswith("127.") else None
 
 
+def local_ip(host_header: str) -> Optional[str]:
+    """The IP address a browser used to get here, or None if it used a name or isn't on the local network."""
+    match = re.fullmatch(r"([\d.]+)(:\d{1,5})?", host_header)
+    return match[1] if match and is_local(match[1]) else None
+
+
+def listen(handler: type) -> ThreadingHTTPServer:
+    """Starts a web server in the background, on the first free port."""
+    for port in range(PORT, PORT + PORTS_TO_TRY):
+        try:
+            httpd = ThreadingHTTPServer(("0.0.0.0", port), handler)
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE:
+                raise
+            continue
+        httpd.daemon_threads = True
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        return httpd
+    raise OSError(errno.EADDRINUSE, f"Ports {PORT} to {PORT + PORTS_TO_TRY - 1} are all in use")
+
+
 class LoginServer:
     """
     Serves one user's login on the local network until stopped.
@@ -70,27 +91,18 @@ class LoginServer:
     Requests run on their own threads, so this keeps a separate SpotifyLogin
     and never touches the one the clock is using.
     """
-    def __init__(self, name: str, main_user: bool, on_success: Callable[[], None] = lambda: None):
+    def __init__(self, name: str, main_user: bool, on_success: Callable[[], None] = lambda: None, return_to: str = ""):
+        """return_to is a ":port/path" on this machine to send the phone to afterwards."""
         self.main_user = main_user
         self.login = SpotifyLogin(name, main_user)
         self.on_success = on_success
+        self.return_to = return_to
         self.nonce = secrets.token_urlsafe(16)
         self.lock = threading.Lock()
         self.done = False
-        self.httpd = self._bind()
-        self.httpd.daemon_threads = True
+        self.httpd = listen(type("Handler", (LoginHandler,), {"server_login": self}))
         self.port = self.httpd.server_address[1]
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         logger.info("Waiting for %s to log in to Spotify on port %d", name, self.port)
-
-    def _bind(self) -> ThreadingHTTPServer:
-        for port in range(PORT, PORT + PORTS_TO_TRY):
-            try:
-                return ThreadingHTTPServer(("0.0.0.0", port), self._make_handler())
-            except OSError as e:
-                if e.errno != errno.EADDRINUSE:
-                    raise
-        raise OSError(errno.EADDRINUSE, f"Ports {PORT} to {PORT + PORTS_TO_TRY - 1} are all in use")
 
     def stop(self) -> None:
         self.httpd.shutdown()
@@ -106,8 +118,7 @@ class LoginServer:
         Spotify's login page, set to come back to whichever address the browser
         used to get here. That makes an SSH tunnel to 127.0.0.1 work too.
         """
-        match = re.fullmatch(r"([\d.]+):(\d{1,5})", host_header)
-        if not match or not is_local(match[1]):
+        if ":" not in host_header or not local_ip(host_header):
             return None
         return self.login.reauth_manager().get_authorize_url(state=f"{host_header}~{self.nonce}")
 
@@ -127,9 +138,6 @@ class LoginServer:
                     return 502, "Spotify didn't accept the login. Scan the code on the clock to try again."
                 self.done = True
         return 200, "You're logged in. You can close this page."
-
-    def _make_handler(self) -> type:
-        return type("Handler", (LoginHandler,), {"server_login": self})
 
 
 class LoginHandler(BaseHTTPRequestHandler):
@@ -151,9 +159,12 @@ class LoginHandler(BaseHTTPRequestHandler):
 
     def _start_login(self) -> None:
         target = self.server_login.authorize_url(self.headers.get("Host", ""))
-        if not target:
+        if target:
+            self._redirect(target)
+        else:
             self._respond(400, "Open this page using the clock's IP address.")
-            return
+
+    def _redirect(self, target: str) -> None:
         self.send_response(302)
         self.send_header("Location", target)
         self.send_header("Cache-Control", "no-store")
@@ -162,7 +173,11 @@ class LoginHandler(BaseHTTPRequestHandler):
 
     def _finish_login(self, params: dict) -> None:
         status, message = self.server_login.finish(params)
-        self._respond(status, message)
+        ip = local_ip(self.headers.get("Host", ""))
+        if status == 200 and self.server_login.return_to and ip:
+            self._redirect(f"http://{ip}{self.server_login.return_to}")
+        else:
+            self._respond(status, message)
         if status == 200:
             self.server_login.on_success()
 

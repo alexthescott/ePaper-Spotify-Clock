@@ -24,7 +24,7 @@ list:
 
 # Full first-time setup. Safe to re-run.
 setup: venv system-deps deps waveshare configs systemd
-	@echo "Setup complete. Edit config/keys.json, then start the service and scan the QR code on the clock to log in to Spotify."
+	@echo "Setup complete. Start the clock with: sudo systemctl start epaper-clock. Then scan the QR code on its screen to finish setting it up."
 
 venv:
 	@test -d $(VENV) || python3 -m venv --system-site-packages $(VENV)
@@ -83,7 +83,7 @@ endif
 # user-populated config files.
 configs:
 	@[ -f config/keys.json ] || cp config/keys.json.example config/keys.json
-	@echo "Config templates in place. Edit config/keys.json with your Spotify + OpenWeatherMap credentials."
+	@echo "Config templates in place."
 
 # Generates and installs the systemd unit, then enables (but does not
 # start) it — first run needs a Spotify login, see 'setup'.
@@ -93,7 +93,7 @@ ifeq ($(ON_PI),yes)
 		systemd/epaper-clock.service.template | sudo tee /etc/systemd/system/epaper-clock.service > /dev/null
 	sudo systemctl daemon-reload
 	sudo systemctl enable epaper-clock.service
-	@echo "epaper-clock.service installed and enabled. Log in with 'make reauth', then: sudo systemctl start epaper-clock"
+	@echo "epaper-clock.service installed and enabled. Start it with: sudo systemctl start epaper-clock"
 else
 	@echo "Skipping systemd: not running on Linux (ON_PI=$(ON_PI)). Run this target on the Pi."
 endif
