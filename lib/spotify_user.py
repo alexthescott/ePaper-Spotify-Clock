@@ -30,9 +30,11 @@ REFRESH_TOKEN_LIFETIME_DAYS = 180
 # nothing is currently playing, which is not a failure).
 _FETCH_FAILED = object()
 
-# How often to look for a new song while one is playing. Spotify doesn't publish
-# its limits, but this is at most about 2,000 requests in a day of listening.
+# How often to look for a new song, while one is playing and while none is.
+# Spotify can't tell us when one starts, so asking is the only way. It doesn't
+# publish its limits, but this is at most about 2,400 requests a day.
 SONG_CHECK_SECONDS = 30
+IDLE_CHECK_SECONDS = 60
 
 
 def _retry_with_backoff(
@@ -132,6 +134,7 @@ class SpotifyUser:
         self.sp = None
         self.playing_uri: Optional[str] = None
         self.song_ends_at: Optional[float] = None
+        self.shows_listening: bool = False  # whether the screen says "is listening to"
         self._last_context: Tuple[Optional[str], str] = (None, "")
         self.dt = None
         self.ctx_io = LocalJsonIO()
@@ -271,9 +274,9 @@ class SpotifyUser:
 
         Returns:
             Tuple[bool, Optional[float]]:
-                changed: whether it's a different song than the one on screen
+                changed: whether something is playing that the screen doesn't show
                 next_check: seconds until it's worth looking again, or None if
-                    nothing is playing and it can wait for the next refresh
+                    that takes a new login
         """
         if not self.sp or self.needs_reauth:
             return False, None
@@ -293,13 +296,14 @@ class SpotifyUser:
             spotify_logger.disabled = False
         shown = self.playing_uri
         self._note_playing(playing)
-        return self.playing_uri not in (None, shown), self.next_song_check()
+        is_playing = self.song_ends_at is not None
+        return is_playing and (self.playing_uri != shown or not self.shows_listening), self.next_song_check()
 
     def _note_playing(self, playing: Optional[Dict[str, Any]]) -> None:
         """Remembers which song is playing and when it should end."""
         item = (playing or {}).get('item')
         if not item or not playing.get('is_playing', True):
-            self.song_ends_at = None  # but keep the uri: resuming the same song isn't a change
+            self.song_ends_at = None  # but keep the uri: resuming soon after a pause isn't a change
             return
         self.playing_uri = item.get('uri')
         left = (item.get('duration_ms') or 0) - (playing.get('progress_ms') or 0)
@@ -307,8 +311,10 @@ class SpotifyUser:
 
     def next_song_check(self) -> Optional[float]:
         """Seconds until the next check_song: just after the song should end, if that's sooner."""
-        if self.song_ends_at is None:
+        if not self.sp or self.needs_reauth:
             return None
+        if self.song_ends_at is None:
+            return IDLE_CHECK_SECONDS
         return min(SONG_CHECK_SECONDS, max(self.song_ends_at - time.time(), 0) + 2)
 
     def update_spotipy_token(self):
@@ -401,6 +407,14 @@ class SpotifyUser:
         self.update_spotipy_token()
 
     def get_spotipy_info(self) -> Tuple[str, str, str, str, str, Optional[str], str]:
+        """
+        What the screen should show. See _get_spotipy_info.
+        """
+        info = self._get_spotipy_info()
+        self.shows_listening = "is listening to" in info[2]
+        return info
+
+    def _get_spotipy_info(self) -> Tuple[str, str, str, str, str, Optional[str], str]:
         """ 
         Return Spotify Listening Information from Spotify AUTH Token.
 
