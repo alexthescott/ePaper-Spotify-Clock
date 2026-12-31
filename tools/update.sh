@@ -14,13 +14,13 @@ die() { echo "Not updated: $*" >&2; exit 1; }
 
 install_packages() { .venv/bin/pip install -q -r requirements.txt; }
 
-# Drew to the display, or is in its 2am-6am pause, without failing since $1.
+# Drew to the display without failing since $1.
 clock_works() {
   local since=$1 deadline=$((SECONDS + WAIT_SECONDS)) log
   while [ $SECONDS -lt $deadline ]; do
     log=$(journalctl -u $SERVICE --since "@$since" --no-pager -o cat 2>/dev/null)
     grep -qE "Failure occurred|Traceback|CRITICAL|Failed with result" <<<"$log" && return 1
-    grep -qE "Sleeping EPD|still sleeping" <<<"$log" && return 0
+    grep -q "Sleeping EPD" <<<"$log" && return 0
     sleep 2
   done
   return 1

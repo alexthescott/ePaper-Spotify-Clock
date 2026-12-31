@@ -134,6 +134,7 @@ class SpotifyUser:
         self.sp = None
         self.playing_uri: Optional[str] = None
         self.song_ends_at: Optional[float] = None
+        self.last_heard_at: float = 0.0
         self.is_podcast: bool = False  # whether get_spotipy_info last returned one
         self.shows_listening: bool = False  # whether the screen says "is listening to"
         self._last_context: Tuple[Optional[str], str] = (None, "")
@@ -279,8 +280,12 @@ class SpotifyUser:
                 next_check: seconds until it's worth looking again, or None if
                     that takes a new login
         """
-        if not self.sp or self.needs_reauth:
+        if not self.sp and not self.needs_reauth:
+            self.update_spotipy_token()  # started without a network
+        if self.needs_reauth:
             return False, None
+        if not self.sp:
+            return False, IDLE_CHECK_SECONDS
         if self.is_rate_limited():
             return False, SpotifyUser.limited_until - time.time()
         self._ensure_fresh_token()
@@ -318,12 +323,13 @@ class SpotifyUser:
             self.song_ends_at = None  # but keep the uri: resuming soon after a pause isn't a change
             return
         self.playing_uri = item.get('uri')
+        self.last_heard_at = time.time()
         left = (item.get('duration_ms') or 0) - (playing.get('progress_ms') or 0)
         self.song_ends_at = time.time() + max(left, 0) / 1000
 
     def next_song_check(self) -> Optional[float]:
         """Seconds until the next check_song: just after the song should end, if that's sooner."""
-        if not self.sp or self.needs_reauth:
+        if self.needs_reauth:
             return None
         if self.song_ends_at is None:
             return IDLE_CHECK_SECONDS

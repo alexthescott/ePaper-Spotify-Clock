@@ -4,7 +4,7 @@ import re
 import shutil
 import threading
 from time import time, sleep
-from datetime import timedelta, datetime as dt
+from datetime import date, time as datetime_time, timedelta, datetime as dt
 from typing import Callable, List, NoReturn, Optional, Tuple
 
 from lib.display_settings import DisplaySettings, display_settings
@@ -26,6 +26,12 @@ EPD_INIT_TIMEOUT = 45
 EPD_DRAW_TIMEOUT = 120
 
 WEATHER_REFRESH_SECONDS = 15 * 60
+
+# From 10pm to 6am the clock shows the moon instead, except while someone is
+# listening and for a while after they stop.
+NIGHT_STARTS = 22
+NIGHT_ENDS = 6
+MUSIC_GRACE_SECONDS = 15 * 60
 
 # A full refresh flashes the whole screen, so skipping through songs only
 # causes one a minute.
@@ -54,7 +60,7 @@ class Clock:
         self.last_full_refresh: float = 0.0
         self.next_song_check: Optional[float] = None
         self.song_changed: bool = False
-        self.drew_overnight: bool = False
+        self.night_shown_for: Optional[date] = None  # the date on the night screen, if it's up
         self.time_elapsed: float = 15.0
         self.old_time: Optional[dt] = None
         self.flip_to_dark: bool = self.ds.always_dark_mode
@@ -165,14 +171,17 @@ class Clock:
                 waits.append(wait)
         self.next_song_check = time() + min(waits) if waits else None
 
-    def wait(self, seconds: float) -> bool:
+    def wait(self, seconds: float, in_night_mode: bool = False) -> bool:
         """
         Sleeps, or returns True early if the screen needs a full refresh:
-        someone finished logging in, or a new song started.
+        someone finished logging in, a new song started, or it's time for the
+        night screen because the music stopped a while ago.
         """
         until = time() + seconds
         while True:
             now = time()
+            if not in_night_mode and self.is_night():
+                return True
             if self.song_changed:
                 wake_at = self.last_full_refresh + MIN_SECONDS_BETWEEN_FULL_REFRESHES
                 if now >= wake_at:
@@ -184,6 +193,9 @@ class Clock:
                     continue
             if now >= until:
                 return False
+            grace_ends = self.music_grace_ends()
+            if now < grace_ends:
+                wake_at = grace_ends if wake_at is None else min(wake_at, grace_ends)
             if self.pause((until if wake_at is None else min(until, wake_at)) - now):
                 return True
 
@@ -282,33 +294,77 @@ class Clock:
             new = self.image_obj.get_image_obj()
             self.run_epd(lambda: wake_update_sleep(self.epd, old, new), EPD_DRAW_TIMEOUT)
 
-    def show_overnight_screen(self) -> None:
+    def is_night(self) -> bool:
         """
-        Draws the night sky and today's forecast, then puts the display to sleep.
-        Any failure just leaves the last daytime image up until morning.
+        Whether to show the moon: at night, once nobody has listened to anything
+        for a while. A login code stays up until 2am, for clocks set up at night.
+        """
+        now = dt.now()
+        if NIGHT_ENDS <= now.hour < NIGHT_STARTS:
+            return False
+        if self.logged_out and not 2 <= now.hour < NIGHT_ENDS:
+            return False
+        return time() >= self.music_grace_ends()
+
+    def music_grace_ends(self) -> float:
+        users = [user for user in (self.spotify_user_1, self.spotify_user_2) if user]
+        return max(user.last_heard_at for user in users) + MUSIC_GRACE_SECONDS
+
+    def night(self) -> None:
+        """
+        One round of night mode: draws the moon if it isn't up yet, then sleeps
+        until music starts, the date changes, or a few minutes pass.
+        """
+        for user in filter(None, (self.spotify_user_1, self.spotify_user_2)):
+            user.pick_up_reauth()
+        self.update_login_server()
+        if self.night_shown_for is None:
+            self.check_songs()  # after a restart, music may already be playing
+            if not self.is_night():
+                return
+        now = dt.now()
+        if self.night_shown_for != now.date() and self.show_night_screen(now):
+            self.night_shown_for = now.date()
+            self.last_full_refresh = time()
+            for user in filter(None, (self.spotify_user_1, self.spotify_user_2)):
+                user.shows_listening = False  # so even the same song coming back on counts as new
+        if now.hour < NIGHT_ENDS:
+            changes_at = dt.combine(now.date(), datetime_time(NIGHT_ENDS))
+        else:
+            changes_at = dt.combine(now.date() + timedelta(days=1), datetime_time.min)  # midnight
+        self.wait(min(300, (changes_at - now).total_seconds() + 1), in_night_mode=True)
+
+    def show_night_screen(self, now: dt) -> bool:
+        """
+        Draws the night sky and the coming day's forecast, then puts the display
+        to sleep. On any failure the last image stays up until the next try.
         """
         try:
             try:
-                today = self.weather.get_today()
+                forecast = self.weather.get_forecast(now.date() + timedelta(days=1 if now.hour >= NIGHT_ENDS else 0))
             except Exception as e:
-                logger.exception("No forecast for the overnight screen: %s", e)
-                today = None
+                logger.exception("No forecast for the night screen: %s", e)
+                forecast = None
             self.image_obj.clear_image()
-            draw_overnight(self.image_obj, dt.now(), today, self.weather.lat_long)
+            draw_overnight(self.image_obj, now, forecast, self.weather.lat_long)
             if self.local_run:
                 self.save_local_file()
-                return
+                return True
             self.epd_init_success = False
             self.run_epd(self.init_epd, EPD_INIT_TIMEOUT)
             if not self.epd_init_success:
-                return
+                return False
             try:
                 self.run_epd(self.draw_to_epd, EPD_DRAW_TIMEOUT)
             finally:
+                logger.info("\tSleeping EPD")
+                self.did_epd_init = False
                 self.run_epd(self.epd.sleep, EPD_DRAW_TIMEOUT)
-            logger.info("Overnight screen drawn")
+            logger.info("Night screen drawn")
+            return True
         except Exception as e:
-            logger.exception("Overnight screen failed: %s", e)
+            logger.exception("Night screen failed: %s", e)
+            return False
 
     def tick_tock(self):
         """
@@ -321,29 +377,15 @@ class Clock:
         """
         while True:
             try:
-                # Get 24H clock c_hour to determine sleep duration before refresh
-                date = dt.now() + timedelta(seconds=self.time_elapsed)
-                c_hour = int(date.strftime("%-H"))
+                if self.is_night():
+                    self.night()
+                    continue
+                self.night_shown_for = None
+
                 # Used to 'push' our clock timing forward to account for EPD time
                 start = time()
 
-                # from 2:01 - 5:59am, put the EPD to sleep and idle in-process
-                # (checking every 5 min) instead of exiting — keeps us off
-                # systemd's restart cadence and keeps clock.log readable.
-                if 2 <= c_hour <= 5:
-                    if self.did_epd_init:
-                        if not self.local_run:
-                            self.run_epd(self.epd.sleep, EPD_DRAW_TIMEOUT)
-                        self.did_epd_init = False
-                        logger.info("epd.sleep()....")
-                    if not self.drew_overnight:  # c_hour runs a few seconds ahead, so this can be reached twice
-                        self.drew_overnight = True
-                        self.show_overnight_screen()
-                    while 2 <= int(dt.now().strftime("%-H")) <= 5:
-                        logger.info("still sleeping... %s", dt.now().strftime('%-I:%M%p'))
-                        sleep(300)
-                    continue
-                elif not self.did_epd_init:
+                if not self.did_epd_init:
                     if not self.local_run:
                         self.epd_init_success = False
                         self.run_epd(self.init_epd, EPD_INIT_TIMEOUT)
@@ -355,7 +397,6 @@ class Clock:
                             logger.info("EPD Initialized")
                     self.did_epd_init = True
 
-                self.drew_overnight = False
                 self.image_obj.clear_image()
                 if self.weather_info is None or self.weather_info[0] == "NA" or time() - self.weather_updated_at >= WEATHER_REFRESH_SECONDS:
                     self.weather_updated_at = time()
@@ -394,38 +435,33 @@ class Clock:
 
                 self.time_elapsed = stop - start
                 remaining_time = sec_left - self.time_elapsed
-                if 5 < c_hour and c_hour < 23:
-                    # 6:00am - 10:59pm update screen every 3 minutes
-                    logger.info("\t%.2f\tseconds per loop\tsleeping for %d seconds", round(self.time_elapsed, 2), int(remaining_time/1+120))
-                    if not self.ds.partial_update:
-                        self.wait(2+remaining_time+120)
-                    else:
-                        # Create new time image, push to display, full update after 2 partials
-                        partial_update_count = 0
-                        while partial_update_count < 3:
-                            date = dt.now()
-                            sec_left = 62 - int(date.strftime("%S"))
+                # Update the whole screen every 3 minutes
+                logger.info("\t%.2f\tseconds per loop\tsleeping for %d seconds", round(self.time_elapsed, 2), int(remaining_time/1+120))
+                if not self.ds.partial_update:
+                    self.wait(2+remaining_time+120)
+                else:
+                    # Create new time image, push to display, full update after 2 partials
+                    partial_update_count = 0
+                    while partial_update_count < 3:
+                        date = dt.now()
+                        sec_left = 62 - int(date.strftime("%S"))
 
-                            if partial_update_count < 2:
-                                logger.info("\t%s sleep, partial_update", round(sec_left, 2))
-                                woken = self.wait(sec_left)
-                            else:
-                                logger.info("\t%.2f\tseconds per loop\tsleeping for %d seconds", round(self.time_elapsed, 2), int(remaining_time/1+120))
-                                woken = self.wait(sec_left-self.time_elapsed)
-                            if woken:
-                                break
+                        if partial_update_count < 2:
+                            logger.info("\t%s sleep, partial_update", round(sec_left, 2))
+                            woken = self.wait(sec_left)
+                        else:
+                            logger.info("\t%.2f\tseconds per loop\tsleeping for %d seconds", round(self.time_elapsed, 2), int(remaining_time/1+120))
+                            woken = self.wait(sec_left-self.time_elapsed)
+                        if woken:
+                            break
 
-                            if partial_update_count < 2:
-                                new_time_str = self.get_time_str()
-                                if new_time_str != time_str:
-                                    time_str = new_time_str
-                                    logger.info("\ttime_str:%s", time_str)
-                                    self.push_time(time_str)
-                            partial_update_count += 1
-                elif c_hour >= 23 or c_hour < 2:
-                    # 11:00pm - 1:59am update screen every 5ish minutes
-                    logger.info("\t%.2f\tseconds per loop\tsleeping for %d seconds", round(self.time_elapsed, 2), int(remaining_time+240))
-                    self.wait(2+remaining_time+240)
+                        if partial_update_count < 2:
+                            new_time_str = self.get_time_str()
+                            if new_time_str != time_str:
+                                time_str = new_time_str
+                                logger.info("\ttime_str:%s", time_str)
+                                self.push_time(time_str)
+                        partial_update_count += 1
             except Exception as e:
                 logger.exception("tick_tock iteration failed: %s — sleeping 30s and retrying", e)
                 sleep(30)

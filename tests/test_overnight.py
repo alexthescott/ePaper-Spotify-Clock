@@ -1,18 +1,16 @@
-"""The moon screen shown from 2am to 6am."""
+"""What the night screen looks like. When it shows is in test_night_mode.py."""
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 from PIL import ImageChops, ImageFilter
 
-from lib.clock import Clock
 from lib.draw import Draw
-from lib.overnight import Today, draw_overnight, moon_name, moon_phase, render_moon
+from lib.overnight import Forecast, draw_overnight, moon_name, moon_phase, render_moon
 from lib.stars import CATALOG, altitude_azimuth, visible_stars
 from lib.weather import Weather
 
-TODAY = Today(high=63, low=54, icon="10", description="Moderate rain", sunrise="6:50am")
+TODAY = Forecast(day="Today", high=63, low=54, icon="10", description="Moderate rain", sunrise="6:50am")
 SAN_DIEGO, SYDNEY = (32.72, -117.16), (-33.87, 151.21)
 NIGHT = datetime(2026, 12, 31, 10, tzinfo=timezone.utc)  # 2am in San Diego
 
@@ -50,12 +48,16 @@ def test_uses_only_shades_the_display_has(today, location):
 def test_long_words_stay_on_screen():
     draw = Draw()
     width = draw.image_draw.textlength
-    draw_overnight(draw, datetime(2026, 9, 23, 2), Today(-12, -18, "11", "Thunderstorm with heavy drizzle", "12:50pm"), SAN_DIEGO)
+    draw_overnight(draw, datetime(2026, 9, 23, 2), Forecast("Tomorrow", -12, -18, "11", "Thunderstorm with heavy drizzle", "12:50pm"), SAN_DIEGO)
     assert width("Wednesday", font=draw.DSfnt32) < 190 and width("Waxing gibbous", font=draw.DSfnt32) < 190
 
 
+@pytest.mark.parametrize("day, expected", [
+    (0, Forecast("Today", 63, 54, "10", "Moderate rain", "6:00am")),
+    (1, Forecast("Tomorrow", 90, 20, "01", "Clear sky", "6:00am")),
+    (9, None)])
 @pytest.mark.parametrize("one_call", [True, False])
-def test_forecast_is_for_the_coming_day(monkeypatch, one_call):
+def test_forecast_is_for_the_day_asked_for(monkeypatch, one_call, day, expected):
     now = datetime.now().replace(hour=13, minute=0)
     stamp = lambda day, hour: int((now + timedelta(days=day)).replace(hour=hour).timestamp())
     rain, sun = [{"icon": "10d", "description": "moderate rain"}], [{"icon": "01d", "description": "clear sky"}]
@@ -65,49 +67,14 @@ def test_forecast_is_for_the_coming_day(monkeypatch, one_call):
         monkeypatch.setattr(weather, name, lambda: True)
     weather.one_call_json = {"daily": [
         {"dt": stamp(-1, 12), "sunrise": stamp(-1, 6), "temp": {"max": 90, "min": 80}, "weather": sun},
-        {"dt": stamp(0, 12), "sunrise": stamp(0, 6), "temp": {"max": 62.7, "min": 54.4}, "weather": rain}]}
+        {"dt": stamp(0, 12), "sunrise": stamp(0, 6), "temp": {"max": 62.7, "min": 54.4}, "weather": rain},
+        {"dt": stamp(1, 12), "sunrise": stamp(1, 6), "temp": {"max": 90, "min": 20}, "weather": sun}]}
     weather.local_weather_json = {"sys": {"sunrise": stamp(0, 6)}}
     weather.local_weather_forecast_json = {"list": [
         {"dt": stamp(0, 4), "main": {"temp_max": 55, "temp_min": 54.4}, "weather": sun},
         {"dt": stamp(0, 13), "main": {"temp_max": 62.7, "temp_min": 60}, "weather": rain},
         {"dt": stamp(1, 13), "main": {"temp_max": 90, "temp_min": 20}, "weather": sun}]}
-    assert weather.get_today() == Today(63, 54, "10", "Moderate rain", "6:00am")
-
-
-@pytest.mark.parametrize("forecast", [lambda: TODAY, MagicMock(side_effect=KeyError("daily"))])
-def test_drawn_once_a_night_then_the_day_resumes(monkeypatch, forecast):
-    class Stop(BaseException):
-        pass
-    now = [datetime(2026, 12, 31, 1, 56)]
-    clock = Clock()
-    clock.epd, clock.local_run = MagicMock(), False
-    events = []
-
-    def wait(seconds):
-        now[0] += timedelta(seconds=max(seconds, 1))
-        if now[0].hour >= 7:
-            raise Stop
-
-    def draw_to_epd():
-        shot = clock.image_obj.get_image_obj()
-        events.append((now[0].hour, "day" if shot.getpixel((399, 0)) else "night"))
-        now[0] += timedelta(seconds=8)
-    monkeypatch.setattr("lib.clock.dt", SimpleNamespace(now=lambda: now[0]))
-    monkeypatch.setattr("lib.clock.time", lambda: now[0].timestamp())
-    monkeypatch.setattr("lib.clock.sleep", wait)
-    monkeypatch.setattr(clock, "pause", wait)
-    monkeypatch.setattr(clock, "build_image", lambda time_str: None)
-    monkeypatch.setattr(clock, "draw_to_epd", draw_to_epd)
-    monkeypatch.setattr(clock, "push_time", lambda time_str: None)
-    monkeypatch.setattr(clock.weather, "get_today", forecast)
-    with pytest.raises(Stop):
-        clock.tick_tock()
-
-    kinds = [kind for _, kind in events]
-    assert kinds.count("night") == 1
-    assert kinds[0] == "day" and kinds[-1] == "day"
-    assert all(hour in (1, 2) for hour, kind in events if kind == "night")
-    assert clock.epd.Init_4Gray.call_count == len(events) == clock.epd.sleep.call_count
+    assert weather.get_forecast(now.date() + timedelta(days=day)) == expected
 
 
 def star(hr):

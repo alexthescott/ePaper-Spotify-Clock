@@ -83,7 +83,7 @@ class Misc():
 
         sunset_hour, sunset_minute = sunset_info
 
-        return sunset_flip and ((sunset_hour < current_hour or current_hour < 2) or (sunset_hour == current_hour and sunset_minute <= current_minute))
+        return sunset_flip and ((sunset_hour < current_hour or current_hour < 6) or (sunset_hour == current_hour and sunset_minute <= current_minute))
 
     def get_album_art(self, track_image_link: str, album_image_name: str = "AlbumImage.PNG") -> bool:
         """

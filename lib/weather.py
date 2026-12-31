@@ -1,6 +1,6 @@
 import os
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from time import localtime, strftime
 from typing import Dict, NoReturn, Optional, Tuple, Union
 
@@ -8,7 +8,7 @@ import requests
 
 from lib.clock_logging import logger
 from lib.display_settings import display_settings
-from lib.overnight import Today
+from lib.overnight import Forecast
 
 class WeatherInfo:
     def __init__(self, temp: Union[int, str], temp_max: Union[int, str], temp_min: Union[int, str]):
@@ -271,16 +271,15 @@ class Weather():
             temp_max = max(round(l['main']['feels_like']), round(l['main']['temp_min']), temp_max)
         return temp, temp_max, temp_min
 
-    def get_today(self) -> Optional[Today]:
+    def get_forecast(self, date: date) -> Optional[Forecast]:
         """
-        Get today's high, low and conditions for the overnight screen, from
+        Get a day's high, low and conditions for the night screen, from
         whichever OpenWeather API this clock uses.
         Returns:
-            Today, or None if there's no forecast for today
+            Forecast, or None if there isn't one for that date
         """
         if not self.locate():
             return None
-        date = datetime.now().date()
         if self.ds.use_one_call_api:
             if not self.set_one_call_json():
                 return None
@@ -299,9 +298,9 @@ class Weather():
             high, low = max(h['main']['temp_max'] for h in hours), min(h['main']['temp_min'] for h in hours)
             # the conditions nearest to midday stand for the whole day
             weather = min(hours, key=lambda h: abs(datetime.fromtimestamp(h['dt']).hour - 13))['weather'][0]
-            sunrise = self.local_weather_json['sys']['sunrise']
+            sunrise = self.local_weather_json['sys']['sunrise']  # today's, which is within a minute or two
         sunrise = datetime.fromtimestamp(sunrise)
-        return Today(high=round(high), low=round(low), icon=weather['icon'][:2], description=weather['description'].capitalize(),
+        return Forecast(day="Today" if date == datetime.now().date() else "Tomorrow", high=round(high), low=round(low), icon=weather['icon'][:2], description=weather['description'].capitalize(),
                      sunrise=sunrise.strftime("%-H:%M") if self.ds.twenty_four_hour_clock else sunrise.strftime("%-I:%M%p").lower())
 
     def get_four_hour_forecast(self) -> FourHourForecast:

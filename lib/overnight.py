@@ -1,7 +1,7 @@
 """
-The screen for 2am to 6am, when the clock stops updating: tonight's moon and stars,
-and the coming day's forecast. It is drawn once, so it leaves out anything that would go
-stale, like the time.
+The night screen, up from 10pm to 6am unless someone is listening: tonight's
+moon and stars, and the coming day's forecast. It is only redrawn at midnight,
+so it leaves out anything that would go stale, like the time.
 
 Icons/moon/full_moon.png is NASA's "Full Moon" (GSFC_20171208_Archive_e001861),
 rendered from Lunar Reconnaissance Orbiter data. Credit: NASA/Goddard Space
@@ -23,8 +23,9 @@ BAR_Y = 224  # the clock's bottom bar starts here in the daytime too
 
 
 @dataclass
-class Today:
-    """The coming day's weather. See Weather.get_today."""
+class Forecast:
+    """The coming day's weather. See Weather.get_forecast."""
+    day: str  # "Today" or "Tomorrow"
     high: int
     low: int
     icon: str  # as in Icons/weather, "10"
@@ -97,23 +98,23 @@ def _star(draw, x: int, y: int, magnitude: float) -> None:
         ink.point((x, y), fill=WHITE if magnitude < 4.3 else LIGHT)
 
 
-def _forecast_bar(draw, today: Today) -> None:
+def _forecast_bar(draw, forecast: Forecast) -> None:
     ink = draw.image_draw
     ink.rectangle((0, BAR_Y, WIDTH, BAR_Y + 2), fill=WHITE)
     x = 10
-    icon = draw.weather_icon_dict.get(today.icon)
+    icon = draw.weather_icon_dict.get(forecast.icon)
     if icon:
         small = ImageOps.invert(icon.convert("L")).resize((64, 64), Image.Resampling.NEAREST)
         small = small.point(lambda v: min((BLACK, DARK, LIGHT, WHITE), key=lambda shade: abs(shade - v)))
         draw.image_obj.paste(small, (x, BAR_Y + 8))
         x += 74
-    high, low = str(today.high), str(today.low)
+    high, low = str(forecast.high), str(forecast.low)
     low_x = WIDTH - 10 - ink.textlength(low, font=draw.DSfnt32)
     high_x = low_x - 8 - ink.textlength(high, font=draw.DSfnt64)
     ink.text((high_x, 234), high, font=draw.DSfnt64, fill=WHITE)
     ink.text((low_x, 256), low, font=draw.DSfnt32, fill=LIGHT)
-    ink.text((x, 230), "Today", font=draw.DSfnt32, fill=LIGHT)
-    ink.text((x, 260), _fit(draw, today.description, draw.DSfnt32, high_x - 10 - x), font=draw.DSfnt32, fill=WHITE)
+    ink.text((x, 230), forecast.day, font=draw.DSfnt32, fill=LIGHT)
+    ink.text((x, 260), _fit(draw, forecast.description, draw.DSfnt32, high_x - 10 - x), font=draw.DSfnt32, fill=WHITE)
 
 
 def _draw_date_only(draw, now: datetime) -> None:
@@ -136,7 +137,7 @@ def _draw_date_only(draw, now: datetime) -> None:
         y += box[3] - box[1] + gap
 
 
-def draw_overnight(draw, now: datetime, today: Optional[Today], location: Tuple[Optional[float], Optional[float]]) -> None:
+def draw_overnight(draw, now: datetime, forecast: Optional[Forecast], location: Tuple[Optional[float], Optional[float]]) -> None:
     """
     Fills draw's image with the moon, the forecast, and the stars really in the
     sky at location, a (latitude, longitude). Without a forecast the sky has the
@@ -150,15 +151,15 @@ def draw_overnight(draw, now: datetime, today: Optional[Today], location: Tuple[
         _draw_date_only(draw, now)
         return
     phase = moon_phase(now)
-    diameter, left, middle = 196, 8, (BAR_Y if today else HEIGHT) // 2
+    diameter, left, middle = 196, 8, (BAR_Y if forecast else HEIGHT) // 2
 
     lines = [
         (middle - 66, now.strftime("%A"), draw.DSfnt32, LIGHT),
         (middle - 40, now.strftime("%b %-d"), draw.DSfnt64, WHITE),
         (middle + 18, moon_name(phase), draw.DSfnt32, WHITE),
     ]
-    if today:
-        lines.append((middle + 50, f"Sunrise {today.sunrise}", draw.DSfnt16, LIGHT))
+    if forecast:
+        lines.append((middle + 50, f"Sunrise {forecast.sunrise}", draw.DSfnt16, LIGHT))
     lines = [((302 - draw.image_draw.textlength(text, font=font) // 2, y), text, font, shade) for y, text, font, shade in lines]
     text_boxes = [draw.image_draw.textbbox(position, text, font=font) for position, text, font, _ in lines]
 
@@ -178,6 +179,6 @@ def draw_overnight(draw, now: datetime, today: Optional[Today], location: Tuple[
 
     for position, text, font, shade in lines:
         draw.image_draw.text(position, text, font=font, fill=shade)
-    if today:
+    if forecast:
         draw.image_draw.rectangle((0, BAR_Y, WIDTH, HEIGHT), fill=BLACK)
-        _forecast_bar(draw, today)
+        _forecast_bar(draw, forecast)
