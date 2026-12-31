@@ -39,16 +39,12 @@ class DisplaySettings:
 
         Parameters:
         main_settings (dict): A dictionary containing the main settings.
-
-        Raises:
-        ValueError: If partial updates are enabled in 4 Gray Scale mode.
         """
         # switch to Dark Mode mode 30 minutes after sunset from current location
         self.sunset_flip = main_settings["sunset_flip"]
         self.always_dark_mode = main_settings["always_dark_mode"]
         # am/pm or 24 hour clock
         self.twenty_four_hour_clock = main_settings["twenty_four_hour_clock"]
-        self.partial_update = main_settings["partial_update"]
         self.time_on_right = main_settings["time_on_right"]
         # it is not recommended to set sleep_epd to False as it might damage the display
         self.sleep_epd = main_settings["sleep_epd"]
@@ -56,8 +52,9 @@ class DisplaySettings:
         # Use WaveShare's 4in2epd.py or 4in2epdv2.py
         self.use_epd_lib_V2 = main_settings["use_epd_libV2"]
 
-        if self.partial_update and self.four_gray_scale:
-            raise ValueError("Partial updates are not supported in 4 Gray Scale, you must choose one or another")
+        # The V2 display changes the time every minute between full refreshes,
+        # see lib/partial_update.py. V1 only does full refreshes.
+        self.partial_update = self.use_epd_lib_V2
 
         if self.sunset_flip and self.always_dark_mode:
             logger.warning("You have both sunset_flip and always_dark_mode enabled, always_dark_mode supersedes sunset_flip")

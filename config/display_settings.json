@@ -12,7 +12,6 @@
     },
     "main_settings": {
         "twenty_four_hour_clock": false,
-        "partial_update": false,
         "time_on_right": true,
         "sunset_flip": true,
         "always_dark_mode": true,

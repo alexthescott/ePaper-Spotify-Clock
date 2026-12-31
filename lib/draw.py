@@ -629,6 +629,28 @@ class Draw:
             am_pm_x = pos[0] + self.image_draw.textlength(current_time, font=self.DSfnt64)
             self.image_draw.text((am_pm_x, pos[1] + 22), am_pm, font=self.DSfnt32)
 
+    def replace_time(self, time_str: str, dark_mode: bool) -> None:
+        """
+        Swaps the time on an already finished image, touching nothing else.
+        Only pure black and white, which is all a partial update can show.
+        """
+        ink, paper = (255, 0) if dark_mode else (0, 255)
+        old_width, height = self.calculate_time_dimensions()
+        self.time_str = time_str
+        width, _ = self.calculate_time_dimensions()
+        am_pm = time_str[-2:] if time_str.endswith(("am", "pm")) else ""
+        digits = time_str[:-2] if am_pm else time_str
+
+        y = self.height - 37 - height // 2  # as in draw_date_time_temp
+        x = self.width - width - 5 if self.ds.time_on_right else 10
+        # The old time may be wider, as when 12:59 becomes 1:00
+        left = self.width - max(old_width, width) - 5 if self.ds.time_on_right else 10
+        self.image_draw.rectangle((left, y, left + max(old_width, width), y + height), fill=paper)
+        self.image_draw.text((x, y), digits, font=self.DSfnt64, fill=ink)
+        if am_pm:
+            am_pm_x = x + self.image_draw.textlength(digits, font=self.DSfnt64)
+            self.image_draw.text((am_pm_x, y + 22), am_pm, font=self.DSfnt32, fill=ink)
+
     def draw_date_time_temp(self, weather_info: Optional[Tuple[int, int, int]], time_str: str, reauth_days_left: Optional[int] = None) -> None:
         """
         This function draws the date, time, and temperature on the display.
