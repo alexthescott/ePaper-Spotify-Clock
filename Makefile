@@ -24,7 +24,7 @@ list:
 
 # Full first-time setup. Safe to re-run.
 setup: venv system-deps deps waveshare configs systemd
-	@echo "Setup complete. Edit config/keys.json, then run 'make reauth' to log in to Spotify before starting the service."
+	@echo "Setup complete. Edit config/keys.json, then start the service and scan the QR code on the clock to log in to Spotify."
 
 venv:
 	@test -d $(VENV) || python3 -m venv --system-site-packages $(VENV)

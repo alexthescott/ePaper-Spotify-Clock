@@ -59,12 +59,7 @@ If you're picking up this repo from a clone/fork made before this note was added
 	```
 	https://alexthescott.github.io/ePaper-Spotify-Clock/
 	```
-- **Log in to Spotify before starting the service.** This prints a QR code to scan with a phone on the same network:
-	```bash
-	make reauth
-	make reauth ARGS=--secondary	# if you've configured a second user
-	```
-- Start the service:
+- Start the service. The clock shows a QR code: scan it with a phone on the same network to log in to Spotify. (To log in from the terminal instead, run `make reauth` first, and `make reauth ARGS=--secondary` for a second user.)
 	```bash
 	sudo systemctl start epaper-clock
 	systemctl status epaper-clock
@@ -79,7 +74,7 @@ If you're picking up this repo from a clone/fork made before this note was added
 `ePaperFonts/Nintendo-DS-BIOS.ttf` includes extra glyphs (accented Latin, Cyrillic, Japanese, Korean) from [Galmuri9](https://github.com/quiple/galmuri), used under the SIL Open Font License (`ePaperFonts/Galmuri-LICENSE.txt`). `tools/extend_font.py` is the script that added them.
 
 ### 🔁 Logging back in to Spotify
-Spotify logins expire **180 days after you authorize the app**, however often the clock refreshes its access token. When that happens, the clock shows a QR code:
+Spotify logins expire **180 days after you authorize the app**, however often the clock refreshes its access token. When that happens, or if it has no saved login, the clock shows a QR code:
 
 <p align="center">
 	<img src="docs/images/login.png" width="400">

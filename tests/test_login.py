@@ -289,6 +289,25 @@ def test_clock_logs_back_in(make_clock, spotify):
     assert clock.logged_out == []
 
 
+def test_clock_with_no_saved_login_shows_a_code(monkeypatch, spotify):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr(display_settings, "always_dark_mode", False)
+    clock = Clock()
+    statuses = []
+    original = clock.image_obj.draw_user_time_ago
+    monkeypatch.setattr(clock.image_obj, "draw_user_time_ago", lambda text, *args: (statuses.append(text), original(text, *args)))
+    clock.build_image()
+    try:
+        assert shows_code(clock.image_obj.get_image_obj(), LEFT)
+        assert statuses == ["not logged in"]
+        get(clock.login_server.port, f"/callback?code=x&state=a~{clock.login_server.nonce}")
+        clock.build_image()
+        assert clock.logged_out == [] and clock.spotify_user_1.token == "new"
+    finally:
+        if clock.login_server:
+            clock.login_server.stop()
+
+
 def test_pause_without_a_login():
     clock = Clock()
     assert clock.pause(0.01) is False

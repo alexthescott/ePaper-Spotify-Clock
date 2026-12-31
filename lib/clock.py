@@ -112,11 +112,12 @@ class Clock:
         Draws a logged-out user's half of the screen.
         """
         first = self.logged_out[0]
+        status = "login expired" if user.token_obtained_at else "not logged in"
         if user is first:
             url = self.login_server.url() if self.login_server else None
-            self.image_obj.draw_login_code(user.name, url, on_right, self.flip_to_dark)
+            self.image_obj.draw_login_code(user.name, url, on_right, self.flip_to_dark, status)
         else:
-            self.image_obj.draw_login_queued(user.name, first.name, on_right)
+            self.image_obj.draw_login_queued(user.name, first.name, on_right, status)
 
     def pause(self, seconds: float) -> bool:
         """

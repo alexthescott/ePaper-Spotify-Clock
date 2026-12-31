@@ -678,17 +678,17 @@ class Draw:
         width = self.image_draw.textlength(text, font=font)
         self.image_draw.text((center_x - width // 2, y), text, font=font)
 
-    def _draw_login_heading(self, name: str, on_right: bool) -> int:
+    def _draw_login_heading(self, name: str, on_right: bool, status: str) -> int:
         """
         Draws the top line of a logged-out user's half of the screen, and
         returns the x-coordinate of that half's center.
         """
         x = 207 if on_right else 5
         name_width, name_height = self.draw_name(name, x + 3, 0)
-        self.draw_user_time_ago("login expired", x + 13 + name_width, name_height // 2)
+        self.draw_user_time_ago(status, x + 13 + name_width, name_height // 2)
         return 301 if on_right else 99
 
-    def draw_login_code(self, name: str, url: Optional[str], on_right: bool, dark_mode: bool) -> None:
+    def draw_login_code(self, name: str, url: Optional[str], on_right: bool, dark_mode: bool, status: str = "login expired") -> None:
         """
         Fills a user's half of the screen with a QR code for logging back in.
 
@@ -697,7 +697,7 @@ class Draw:
         dark_mode: Whether the image will be inverted later. Many phones can't
             read a light-on-dark code, so it's inverted here to cancel that out.
         """
-        center_x = self._draw_login_heading(name, on_right)
+        center_x = self._draw_login_heading(name, on_right, status)
         if url is None:
             self._draw_centered("No login code", center_x, 80, self.DSfnt32)
             self._draw_centered("Check the clock's Wi-Fi", center_x, 116, self.DSfnt16)
@@ -711,12 +711,12 @@ class Draw:
         self.image_obj.paste(image.convert(self.image_mode), (center_x - image.width // 2, 35))
         self._draw_centered("Scan on this Wi-Fi to log in", center_x, 205, self.DSfnt16)
 
-    def draw_login_queued(self, name: str, first_name: str, on_right: bool) -> None:
+    def draw_login_queued(self, name: str, first_name: str, on_right: bool, status: str = "login expired") -> None:
         """
         Fills a user's half of the screen while another user logs in first.
         Two codes side by side would make it easy to scan the wrong one.
         """
-        center_x = self._draw_login_heading(name, on_right)
+        center_x = self._draw_login_heading(name, on_right, status)
         self._draw_centered("Up next", center_x, 80, self.DSfnt32)
         self._draw_centered("Code appears here after", center_x, 116, self.DSfnt16)
         self._draw_centered(f"{first_name} logs in", center_x, 134, self.DSfnt16)

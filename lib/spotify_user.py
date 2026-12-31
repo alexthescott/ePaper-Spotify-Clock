@@ -264,7 +264,7 @@ class SpotifyUser:
                 if isinstance(e, SpotifyOauthError) and getattr(e, 'error', None) == 'invalid_grant':
                     logger.error(
                         "%s's Spotify refresh token has expired or been revoked (invalid_grant) — "
-                        "re-authorization required, see README's 'Re-authorizing Spotify' section",
+                        "re-authorization required, see README's 'Logging back in to Spotify' section",
                         self.name,
                     )
                     self.needs_reauth = True
@@ -297,7 +297,8 @@ class SpotifyUser:
                 self.token_expires_at = token_info.get('expires_at')
                 self._stamp_token_obtained()
         else:
-            logger.error("No cached Spotify token for %s and no TTY for interactive auth", self.name)
+            logger.error("%s has no saved Spotify login, so one is needed", self.name)
+            self.needs_reauth = True
             return False
 
         if not self.token:
