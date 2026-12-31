@@ -2,6 +2,10 @@ import json
 
 from lib.clock_logging import logger
 
+# Where Spotify sends a phone after login (served from docs/ by GitHub Pages).
+# Must match a redirect URI in the Spotify app's settings exactly.
+DEFAULT_REAUTH_PAGE = "https://alexthescott.github.io/ePaper-Spotify-Clock/"
+
 class DisplaySettings:
     """
     The DisplaySettings class is responsible for loading display settings 
@@ -26,6 +30,8 @@ class DisplaySettings:
         self.load_clock_names(settings["clock_names"])
         # weather_settings
         self.load_weather_settings(settings["weather_settings"])
+        # optional, for people hosting their own copy of docs/
+        self.reauth_page = settings.get("spotify_settings", {}).get("reauth_page", DEFAULT_REAUTH_PAGE)
 
     def load_main_settings(self, main_settings: dict) -> None:
         """

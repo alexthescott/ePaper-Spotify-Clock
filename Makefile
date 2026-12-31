@@ -24,7 +24,7 @@ list:
 
 # Full first-time setup. Safe to re-run.
 setup: venv system-deps deps waveshare configs systemd
-	@echo "Setup complete. Edit config/keys.json, then run 'make local-test' once to complete Spotify OAuth before starting the service."
+	@echo "Setup complete. Edit config/keys.json, then run 'make reauth' to log in to Spotify before starting the service."
 
 venv:
 	@test -d $(VENV) || python3 -m venv --system-site-packages $(VENV)
@@ -86,14 +86,14 @@ configs:
 	@echo "Config templates in place. Edit config/keys.json with your Spotify + OpenWeatherMap credentials."
 
 # Generates and installs the systemd unit, then enables (but does not
-# start) it — first run needs interactive Spotify OAuth, see 'setup'.
+# start) it — first run needs a Spotify login, see 'setup'.
 systemd:
 ifeq ($(ON_PI),yes)
 	sed -e 's|__USER__|$(shell whoami)|' -e 's|__REPO_DIR__|$(REPO_DIR)|' \
 		systemd/epaper-clock.service.template | sudo tee /etc/systemd/system/epaper-clock.service > /dev/null
 	sudo systemctl daemon-reload
 	sudo systemctl enable epaper-clock.service
-	@echo "epaper-clock.service installed and enabled. Complete first-run OAuth, then: sudo systemctl start epaper-clock"
+	@echo "epaper-clock.service installed and enabled. Log in with 'make reauth', then: sudo systemctl start epaper-clock"
 else
 	@echo "Skipping systemd: not running on Linux (ON_PI=$(ON_PI)). Run this target on the Pi."
 endif
@@ -107,10 +107,9 @@ test: venv
 	$(PIP) install $(PIP_V) -r requirements-dev.txt
 	$(PYTHON) -m pytest tests
 
-# Re-authorizes Spotify once the refresh token expires (Spotify caps these at
-# 180 days). Starts a loopback-only callback server — see the README's
-# "Re-authorizing Spotify" section for the SSH-tunnel steps. Pass
-# ARGS=--secondary to re-auth the second user instead of the main one.
+# Logs in to Spotify from a phone: prints a QR code to scan. For the first login,
+# or to renew before the 180-day expiry; after that the clock shows its own code.
+# Pass ARGS=--secondary for the second user.
 reauth: deps
 	$(PYTHON) -m lib.spotify_reauth $(ARGS)
 

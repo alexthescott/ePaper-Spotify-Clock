@@ -55,11 +55,15 @@ If you're picking up this repo from a clone/fork made before this note was added
 
 	Running `make setup` on a non-Pi/non-Linux machine automatically skips the Pi-only steps (`system-deps`, `waveshare`, `systemd`) with a warning, so you can still use it to set up a local dev venv.
 - Create a Spotify app at [Spotify's Create App page](https://developer.spotify.com/dashboard): select **Web API** under "Which API/SDKs are you planning to use?", and add `http://127.0.0.1:8080/callback` as a Redirect URI. Edit `config/keys.json` with one or two Spotify users' client id/secret from that app and a free [OpenWeatherMap token](https://home.openweathermap.org/api_keys).
-- **Complete Spotify OAuth interactively before starting the service** — the systemd service runs non-interactively and can't complete the initial browser-paste auth flow:
-	```bash
-	python3 main.py --local
+- In each Spotify app's settings, add this **Redirect URI**, including the final slash:
 	```
-	Follow the printed URL, paste the redirect link back into the terminal. Repeat for a second user if configured.
+	https://alexthescott.github.io/ePaper-Spotify-Clock/
+	```
+- **Log in to Spotify before starting the service.** This prints a QR code to scan with a phone on the same network:
+	```bash
+	make reauth
+	make reauth ARGS=--secondary	# if you've configured a second user
+	```
 - Start the service:
 	```bash
 	sudo systemctl start epaper-clock
@@ -68,33 +72,52 @@ If you're picking up this repo from a clone/fork made before this note was added
 	```
 	(The same logs are also kept in `cache/clock.log`.)
 - For local development/testing without ePaper hardware: `make local-test` (equivalent to `python3 main.py --local`), which renders to `test_output/clock_output.png` via the automatic hardware-unavailable fallback.
-- To run the tests: `make test`. They need no display, network or real credentials.
+- To run the tests: `make test`. They need no display, network or real credentials. The relay page's tests are skipped without Node.js.
 
 ### 🔤 Fonts
 `ePaperFonts/Nintendo-DS-BIOS.ttf` includes extra glyphs (accented Latin, Cyrillic, Japanese, Korean) from [Galmuri9](https://github.com/quiple/galmuri), used under the SIL Open Font License (`ePaperFonts/Galmuri-LICENSE.txt`). `tools/extend_font.py` is the script that added them.
 
-### 🔁 Re-authorizing Spotify
-Spotify caps refresh tokens at **180 days from the moment you originally authorized the app** — refreshing the access token (which the clock does automatically every hour) does *not* reset that clock. When it expires, Spotify's API starts returning `invalid_grant`; the clock detects this, stops hammering the token endpoint, and logs that re-authorization is needed (`cache/clock.log`). Nothing about the credentials themselves is wrong — you just need to redo the login/consent step.
+### 🔁 Logging back in to Spotify
+Spotify logins expire **180 days after you authorize the app**, however often the clock refreshes its access token. When that happens, the clock shows a QR code:
 
-Starting ~14 days before expiry, the clock also shows a banner right on the display — a black pill in place of the bottom bar's date, e.g. `! REAUTH 9D`, with the date bumped up above it so you don't lose it. Once the token actually expires, it switches to `! REAUTH NEEDED`. No need to watch the logs for this — a glance at the clock is enough.
+<p align="center">
+	<img src="spotify_epaper_login.png" width="400">
+</p>
 
-Because Spotify now requires OAuth redirect URIs to be either HTTPS or the literal loopback address `127.0.0.1`, re-authorizing a headless Pi can't be done by just clicking a link on your phone over the LAN. Instead, forward the Pi's loopback port to your laptop over SSH and do the login from there:
+1. Scan the code with a phone on the **same Wi-Fi as the clock**.
+2. Log in to Spotify if asked, and check that it's the right account.
+3. Tap **Agree**. The clock goes back to showing music shortly after. (Between 2am and 6am the screen is asleep, so it updates at 6.)
 
-1. From your laptop (not the Pi), open a tunnel to the Pi's port 8080:
-	```bash
-	ssh -L 8080:localhost:8080 <pi-user>@<pi-host>
-	```
-	Leave this terminal open — it's just a tunnel, not where you run the next command.
-2. In a **second** terminal, SSH into the Pi normally and run:
-	```bash
-	cd ePaper-Spotify-Clock
-	make reauth
-	```
-	(Pass `ARGS=--secondary` to re-auth the second user instead of the main one, if you've configured two.)
-3. It prints a link — `http://127.0.0.1:8080/`. Open that in a normal browser **on your laptop** (the SSH tunnel from step 1 routes it to the Pi). Click through, log into Spotify if prompted, and hit Agree.
-4. The Pi's script catches the redirect automatically, exchanges it for a fresh token, and writes it straight to `cache/.authcache1` (or `.authcache2`) — no copy-pasting URLs, no restarting the service. The clock resumes on its own within one tick.
+Only the logged-out user's half of the screen changes. The other half keeps showing the second user's music, or the forecast in single-user mode. If both users are logged out, they log in one after the other.
 
-Once re-authorized, the banner clears on the clock's next tick and the date returns to normal.
+For the last 14 days before a login expires, the bottom bar counts down, e.g. `! REAUTH 9D`. To renew early, run `make reauth` on the Pi and scan the code it prints. Add `ARGS=--secondary` for the second user.
+
+**Updating from a version that used an SSH tunnel:** run `make deps` before restarting the service, since there's a new dependency, and add the Redirect URI from the [Install Guide](#-install-guide) to each Spotify app.
+
+#### How it works
+Spotify only redirects to HTTPS addresses, or to `127.0.0.1`, which on a phone means the phone itself. So the login goes through a small static page, [`docs/index.html`](docs/index.html), hosted on GitHub Pages:
+
+1. The QR code opens the clock's own address, such as `http://192.168.1.50:8080/`.
+2. The clock redirects the phone to Spotify, with its address and a random one-time value in the `state` field.
+3. Spotify sends the phone to the page, which reads the address from `state` and forwards the phone to the clock.
+4. The clock checks the one-time value, then trades the login code for a token.
+
+The page keeps no list of clocks, so any number of them can share it. It only forwards to private network addresses. The login code does pass through GitHub Pages, but can't be used without your client secret, which never leaves the Pi. The clock only listens on port 8080 while someone is logged out, or while `make reauth` is running.
+
+#### If the phone can't reach the clock
+Guest Wi-Fi often stops devices from talking to each other. From a computer with SSH access, open a tunnel instead, run `make reauth` in that session, and open `http://127.0.0.1:8080/` on the computer:
+```bash
+ssh -L 8080:127.0.0.1:8080 <pi-user>@<pi-host>
+```
+If `make reauth` says the port is in use, the clock is already waiting for a login. Skip that command and just open the address.
+
+#### Hosting your own page
+In your fork, go to **Settings → Pages** and deploy from the `main` branch's `/docs` folder. Add the page's address as a Redirect URI in your Spotify app, and to `config/display_settings.json`:
+```json
+"spotify_settings": {
+	"reauth_page": "https://<you>.github.io/ePaper-Spotify-Clock/"
+}
+```
 
 ### Inspiration
 Conceptually, this project wouldn't exist without having seen first, Brett van Zuiden's 2020 [UpNext project](https://brettcvz.com/projects/6-upnext) + Jon Ashcroft's [Now Playing](https://ashcroft.dev/blog/now-playing-screen-spotify-raspberry-pi-es6/) project

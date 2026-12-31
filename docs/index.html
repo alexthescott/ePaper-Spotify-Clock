@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>ePaper Spotify Clock login</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 1.125rem/1.5 system-ui, sans-serif; max-width: 32rem; margin: 0 auto; padding: 3rem 1.5rem; }
+  h1 { font-size: 1.5rem; line-height: 1.25; margin: 0 0 1rem; }
+  .button { display: inline-block; padding: .75rem 1.25rem; border: 2px solid; border-radius: .5rem; color: inherit; font-weight: 600; text-decoration: none; }
+</style>
+</head>
+<body>
+<main id="intro">
+  <h1>ePaper Spotify Clock</h1>
+  <p>This page passes a Spotify login back to the clock on your Wi-Fi. To use it, scan the code on your clock.</p>
+  <p><a href="https://github.com/alexthescott/ePaper-Spotify-Clock">About the clock</a></p>
+  <noscript><p>Turn on JavaScript to finish logging in.</p></noscript>
+</main>
+<main id="forward" hidden>
+  <h1>Sending your login to the clock</h1>
+  <p>If nothing happens, check that this phone is on the same Wi-Fi as the clock, then tap the button.</p>
+  <p><a class="button" id="finish" href="#">Finish on my clock</a></p>
+</main>
+<main id="invalid" hidden>
+  <h1>This login link isn't valid</h1>
+  <p>Scan the code on your clock to start again.</p>
+</main>
+<script src="relay.js"></script>
+</body>
+</html>

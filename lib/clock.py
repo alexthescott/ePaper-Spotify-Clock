@@ -5,11 +5,12 @@ import shutil
 import threading
 from time import time, sleep
 from datetime import timedelta, datetime as dt
-from typing import Callable, NoReturn, Optional, Tuple
+from typing import Callable, List, NoReturn, Optional, Tuple
 
 from lib.display_settings import DisplaySettings, display_settings
 from lib.draw import Draw
 from lib.weather import Weather, WeatherInfo, SunsetInfo, FourHourForecast
+from lib.spotify_reauth import LoginServer
 from lib.spotify_user import SpotifyUser
 from lib.misc import Misc
 from lib.clock_logging import logger
@@ -71,20 +72,59 @@ class Clock:
         self.ctx_type_2: str = ""
         self.ctx_title_2: str = ""
 
+        # Logging back in from a phone, see lib/spotify_reauth.py
+        self.logged_out: List[SpotifyUser] = []
+        self.login_server: Optional[LoginServer] = None
+        self.wake: threading.Event = threading.Event()
+
     def get_reauth_warning_days(self) -> Optional[int]:
         """
         Days left before a configured user's Spotify refresh token expires,
-        if within the warning window (or already expired, at 0) — else None.
-        Drives the bottom-bar reauth banner in Draw.draw_date_time_temp.
+        if within the warning window — else None. Drives the bottom-bar reauth
+        banner in Draw.draw_date_time_temp. Users who are already logged out
+        don't count, since they get a login code instead.
         """
-        users = [self.spotify_user_1] + ([self.spotify_user_2] if self.spotify_user_2 else [])
-        if any(u.needs_reauth for u in users):
-            return 0
+        users = [u for u in (self.spotify_user_1, self.spotify_user_2) if u and not u.needs_reauth]
         known_days = [days for u in users if (days := u.days_until_reauth_required()) is not None]
         if not known_days:
             return None
         days_left = min(known_days)
         return days_left if days_left <= REAUTH_WARNING_DAYS else None
+
+    def update_login_server(self) -> None:
+        """
+        Runs a login server for the first logged-out user, and stops it once
+        they're back. self.logged_out then stays fixed for the whole frame.
+        """
+        self.logged_out = [u for u in (self.spotify_user_1, self.spotify_user_2) if u and u.needs_reauth]
+        first = self.logged_out[0] if self.logged_out else None
+        if self.login_server and (first is None or self.login_server.main_user != first.main_user):
+            self.login_server.stop()
+            self.login_server = None
+        if first and not self.login_server:
+            try:
+                self.login_server = LoginServer(first.name, first.main_user, on_success=self.wake.set)
+            except OSError as e:
+                logger.error("Could not start the login server: %s", e)
+
+    def draw_login(self, user: SpotifyUser, on_right: bool) -> None:
+        """
+        Draws a logged-out user's half of the screen.
+        """
+        first = self.logged_out[0]
+        if user is first:
+            url = self.login_server.url() if self.login_server else None
+            self.image_obj.draw_login_code(user.name, url, on_right, self.flip_to_dark)
+        else:
+            self.image_obj.draw_login_queued(user.name, first.name, on_right)
+
+    def pause(self, seconds: float) -> bool:
+        """
+        Sleeps, or returns True early if someone finishes logging in.
+        """
+        woken = self.wake.wait(max(seconds, 0))
+        self.wake.clear()
+        return woken
 
     def set_weather(self) -> None:
         """
@@ -250,7 +290,7 @@ class Clock:
                     # 6:00am - 10:59pm update screen every 3 minutes
                     logger.info("\t%.2f\tseconds per loop\tsleeping for %d seconds", round(self.time_elapsed, 2), int(remaining_time/1+120))
                     if not (self.ds.partial_update and not self.flip_to_dark):
-                        sleep(max(2+remaining_time+120, 0))
+                        self.pause(2+remaining_time+120)
                     else:
                         # if we do partial updates and darkmode, you get a worrisome zebra stripe artifact on the EPD
                         # Create new time image, push to display, full update after 2 partials
@@ -261,10 +301,12 @@ class Clock:
 
                             if partial_update_count < 2:
                                 logger.info("\t%s sleep, partial_update", round(sec_left, 2))
-                                sleep(sec_left)
+                                woken = self.pause(sec_left)
                             else:
                                 logger.info("\t%.2f\tseconds per loop\tsleeping for %d seconds", round(self.time_elapsed, 2), int(remaining_time/1+120))
-                                sleep(sec_left-self.time_elapsed)
+                                woken = self.pause(sec_left-self.time_elapsed)
+                            if woken:
+                                break
 
                             if sec_left > 5 and partial_update_count < 2:
                                 date = dt.now()
@@ -279,7 +321,7 @@ class Clock:
                 elif c_hour >= 23 or c_hour < 2:
                     # 11:00pm - 1:59am update screen every 5ish minutes
                     logger.info("\t%.2f\tseconds per loop\tsleeping for %d seconds", round(self.time_elapsed, 2), int(remaining_time+240))
-                    sleep(max(2+remaining_time+240, 0))
+                    self.pause(2+remaining_time+240)
 
                 # Increment counter for Weather requests
                 self.weather_refresh_loop_count = 0 if self.weather_refresh_loop_count == self.loops_until_weather_refresh else self.weather_refresh_loop_count + 1
@@ -297,6 +339,7 @@ class Clock:
         """
         for user in filter(None, (self.spotify_user_1, self.spotify_user_2)):
             user.pick_up_reauth()
+        self.update_login_server()
         self.set_weather_and_sunset_info()
         time_str = self.get_time_str(time_str)
         self.image_obj.draw_date_time_temp(self.weather_info, time_str, self.get_reauth_warning_days())
@@ -336,6 +379,9 @@ class Clock:
         It retrieves the Spotify information for User 1 and draws the track info on the image.
         Wrapped in a try/except so a transient Spotify failure can't kill the loop.
         """
+        if self.spotify_user_1 in self.logged_out:
+            self.draw_login(self.spotify_user_1, on_right=self.ds.single_user and not self.ds.album_art_right_side)
+            return
         self.old_album_name1 = self.album_name_1
         try:
             self.track_1, self.artist_1, self.time_since_1, self.ctx_type_1, self.ctx_title_1, self.track_image_link, self.album_name_1 = self.spotify_user_1.get_spotipy_info()
@@ -356,7 +402,9 @@ class Clock:
         Args:
             time_str (str): The time string to be displayed.
         """
-        if not self.ds.single_user:
+        if self.spotify_user_2 in self.logged_out:
+            self.draw_login(self.spotify_user_2, on_right=True)
+        elif not self.ds.single_user:
             try:
                 track_2, artist_2, time_since_2, ctx_type_2, ctx_title_2, _, _ = self.spotify_user_2.get_spotipy_info()
             except Exception as e:
@@ -378,12 +426,31 @@ class Clock:
             time_str (str): The time string to be displayed.
         """
         album_pos = (201, 0) if self.ds.album_art_right_side else (0, 0)
+        if self.logged_out:
+            self.handle_logged_out_album(album_pos)
+            return
         context_pos = (227, 204) if self.ds.album_art_right_side else (25, 204)
         if self.ds.detailed_weather_forecast:
             self.handle_detailed_weather_forecast(context_pos)
         else:
             self.image_obj.draw_spot_context("album", self.album_name_1, context_pos[0], context_pos[1])
         self.handle_album_art(album_pos)
+
+    def handle_logged_out_album(self, album_pos: Tuple[int, int]) -> None:
+        """
+        Fills the album's half of the screen while the only user is logged out:
+        the forecast if it's enabled, otherwise the "no album art" image.
+        """
+        self.draw_detailed_weather = self.ds.detailed_weather_forecast
+        self.image_obj.set_weather_mode(self.draw_detailed_weather)
+        if self.draw_detailed_weather:
+            self.set_four_hour_forecast()
+            self.image_obj.draw_detailed_weather_border()
+            self.image_obj.draw_forecast_title()
+            self.image_obj.draw_detailed_weather_information(self.four_hour_forecast)
+        else:
+            self.ensure_na_album_art()
+            self.image_obj.draw_album_image(self.flip_to_dark, "NA.png", "Icons/album_na/", album_pos)
 
     def handle_detailed_weather_forecast(self, context_pos: Tuple[int, int]) -> None:
         """

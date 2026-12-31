@@ -107,7 +107,7 @@ class SpotifyUser:
     """ 
     Class to handle Spotify User Information needed for Clock()
     """
-    def __init__(self, name: str = "CHANGE_ME", single_user: bool = False, main_user: bool = True):
+    def __init__(self, name: str = "CHANGE_ME", single_user: bool = False, main_user: bool = True, connect: bool = True):
         self.ds = display_settings
         self.scope = "user-read-private user-read-recently-played user-read-playback-state user-read-currently-playing"
         self.redirect_uri = 'http://127.0.0.1:8080/callback'
@@ -131,7 +131,7 @@ class SpotifyUser:
         self.right_side = (self.single_user and self.ds.album_art_right_side) or not self.single_user and not self.main_user
         logger.info("User: %s Right Side: %s", self.name, self.right_side)
         self.load_credentials()
-        if not self.update_spotipy_token():
+        if connect and not self.update_spotipy_token():
             logger.error("Spotify token init failed for %s — will retry in tick loop", self.name)
 
     def load_credentials(self):
@@ -153,6 +153,16 @@ class SpotifyUser:
             requests_timeout=10,
             open_browser=False,
         )
+
+    def reauth_manager(self) -> spotipy.oauth2.SpotifyOAuth:
+        """
+        OAuth manager for logging in from a phone. Always shows Spotify's
+        consent page, so whoever scans can see and switch the account.
+        """
+        manager = self._new_oauth_manager()
+        manager.redirect_uri = self.ds.reauth_page
+        manager.show_dialog = True
+        return manager
 
     def _load_token_obtained_at(self) -> Optional[float]:
         try:
@@ -179,8 +189,8 @@ class SpotifyUser:
 
     def pick_up_reauth(self) -> None:
         """
-        Notices when `make reauth`, which runs as a separate process, has
-        stored a new grant, and switches this running clock over to it.
+        Notices when a login (lib/spotify_reauth.py, on another thread or in
+        another process) has stored a new grant, and switches over to it.
         """
         obtained_at = self._load_token_obtained_at()
         if obtained_at is None or obtained_at == self.token_obtained_at:
@@ -203,16 +213,15 @@ class SpotifyUser:
 
     def complete_reauth(self, code: str) -> bool:
         """
-        Exchanges a fresh authorization code for tokens. Used by the loopback
-        re-auth server (lib/spotify_reauth.py) once the user finishes the
-        Spotify login/consent screen. Bypasses the cache lookup since the
+        Exchanges a fresh authorization code for tokens. Used by LoginServer
+        (lib/spotify_reauth.py) once the user finishes the Spotify
+        login/consent screen. Bypasses the cache lookup since the
         currently cached refresh token is the expired one being replaced.
         """
-        if not self.oauth:
-            self.oauth = self._new_oauth_manager()
+        self.oauth = self.reauth_manager()
         try:
             token_info = self.oauth.get_access_token(code, as_dict=True, check_cache=False)
-        except SpotifyOauthError as e:
+        except (SpotifyOauthError, requests.exceptions.RequestException) as e:
             logger.error("Re-authorization failed for %s: %s", self.name, e)
             return False
         if not token_info:

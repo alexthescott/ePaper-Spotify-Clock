@@ -49,8 +49,8 @@ def test_weather_errors_do_not_log_the_api_key(monkeypatch):
 def test_running_clock_picks_up_reauth(save_token):
     save_token(authorized_at=time.time() - 181 * 86400)
     clock = Clock()
-    clock.spotify_user_1.needs_reauth = True
     assert clock.get_reauth_warning_days() == 0
+    clock.spotify_user_1.needs_reauth = True
 
     save_token(authorized_at=time.time())  # what `make reauth` does, in another process
     clock.build_image()
