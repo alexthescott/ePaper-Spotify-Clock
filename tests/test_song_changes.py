@@ -25,6 +25,7 @@ def user(save_token, monkeypatch):
     user = SpotifyUser("Me", single_user=True)
     user.sp = MagicMock()
     user._note_playing(playing("song:1", progress=10))
+    user.shows_listening = True
     return user
 
 
@@ -41,9 +42,24 @@ def test_checks_right_after_the_song_should_end(user):
 
 
 @pytest.mark.parametrize("nothing", [None, {"item": None}, playing("song:1", is_playing=False)])
-def test_stops_checking_when_nothing_is_playing(user, nothing):
+def test_checks_less_often_when_nothing_is_playing(user, nothing):
     user.sp.currently_playing.return_value = nothing
-    assert user.check_song() == (False, None)
+    assert user.check_song() == (False, 60)
+
+
+def test_resuming_the_same_song_matters_only_if_the_screen_says_it_ended(user):
+    user.sp.currently_playing.return_value = playing("song:1", is_playing=False)
+    user.check_song()
+    user.sp.currently_playing.return_value = playing("song:1", progress=50)
+    assert user.check_song()[0] is False  # a short pause, still "is listening to"
+    user.shows_listening = False  # "1 hour ago"
+    assert user.check_song()[0] is True
+
+
+def test_no_checks_while_logged_out(user):
+    user.needs_reauth = True
+    assert user.next_song_check() is None and user.check_song() == (False, None)
+    assert not user.sp.currently_playing.called
 
 
 def test_rate_limit_stops_every_kind_of_request(user):
@@ -145,7 +161,11 @@ def simulate(monkeypatch):
         monkeypatch.setattr(user, "_ensure_fresh_token", lambda: None)
         user.sp.currently_playing.side_effect = fetch
         monkeypatch.setattr(clock, "pause", pause)
-        monkeypatch.setattr(clock, "build_image", lambda time_str: user._note_playing(fetch()))
+
+        def build_image(time_str):
+            user._note_playing(fetch())
+            user.shows_listening = user.song_ends_at is not None
+        monkeypatch.setattr(clock, "build_image", build_image)
         monkeypatch.setattr(clock, "draw_to_epd", draw_to_epd)
         monkeypatch.setattr(clock, "push_time", result.ticks.append)
         monkeypatch.setattr(clock, "set_weather", weather)
@@ -169,9 +189,16 @@ def test_skipping_through_songs_refreshes_once_a_minute(simulate):
     assert min(gaps) >= 60
 
 
-def test_silence_costs_no_extra_requests_or_refreshes(simulate):
+def test_first_song_after_a_silence_appears_quickly(simulate):
+    for begins in (5.1, 6.0, 7.3, 8.8):
+        result = simulate([(0, None), (begins, "a")], minutes=13)
+        shown = min(at for at, on_screen in result.full if on_screen == "a")
+        assert 0 < shown - begins * 60 <= 75
+
+
+def test_silence_causes_no_extra_refreshes(simulate):
     result = simulate([(0, None)], minutes=30)
-    assert result.requests == len(result.full) <= 11
+    assert len(result.full) <= 11 and result.requests <= 42
     assert len(result.ticks) >= 18  # the minutes still change
 
 
