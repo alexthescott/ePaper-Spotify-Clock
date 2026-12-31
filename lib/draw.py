@@ -76,7 +76,7 @@ class Draw:
         """
         self.DSfnt16, self.DSfnt32, self.DSfnt64 = None, None, None
         self.helveti16, self.helveti32, self.helveti64 = None, None, None
-        self.playlist_icon, self.artist_icon, self.album_icon, self.dj_icon, self.collection_icon, self.failure_icon = None, None, None, None, None, None
+        self.playlist_icon, self.artist_icon, self.album_icon, self.dj_icon, self.collection_icon, self.failure_icon, self.show_icon = None, None, None, None, None, None, None
         self.weather_icon_dict = None
         font_sizes = [16, 32, 64]
         font_files = ['Nintendo-DS-BIOS.ttf', 'Habbo.ttf']
@@ -91,7 +91,7 @@ class Draw:
                     logger.error("Failed to load font ePaperFonts/%s: %s", font_file, e)
                     raise
 
-        music_context_icons = ['playlist', 'artist', 'album', 'dj', 'collection', 'failure']
+        music_context_icons = ['playlist', 'artist', 'album', 'dj', 'collection', 'failure', 'show']
         for icon in music_context_icons:
             try:
                 setattr(self, f'{icon}_icon', Image.open(f'Icons/music_context/{icon}.png'))
@@ -397,12 +397,13 @@ class Draw:
             line_end = (border_x + 200, 46 + i)
             self.image_draw.line([line_start, line_end], fill=border_fill)
 
-    def detailed_weather_album_name(self, album_name: str) -> None:
+    def detailed_weather_album_name(self, album_name: str, is_podcast: bool = False) -> None:
         """
         Write the album_name in medium font in the top right of the display.
 
         Parameters:
             album_name: The name of the album to draw.
+            is_podcast: Whether it's really the name of a podcast.
         """
         album_name_x = 253 if self.ds.album_art_right_side else 53
         album_name_y = 10
@@ -419,7 +420,8 @@ class Draw:
                 formatted_album_name += "..."
                 break
         else:
-            self.image_obj.paste(self.album_icon, (album_name_x + max_album_width - 4, album_name_y + 3))
+            icon = self.show_icon if is_podcast else self.album_icon
+            self.image_obj.paste(icon, (album_name_x + max_album_width - 4, album_name_y + 3))
 
         self.image_draw.text((album_name_x, album_name_y), formatted_album_name, font=self.DSfnt32)
 
@@ -506,7 +508,8 @@ class Draw:
             'playlist': self.playlist_icon,
             'album': self.album_icon,
             'artist': self.artist_icon,
-            'collection': self.collection_icon
+            'collection': self.collection_icon,
+            'show': self.show_icon
         }
 
         icon = icon_dict.get(context_type, self.failure_icon)

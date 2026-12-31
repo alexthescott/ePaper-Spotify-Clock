@@ -132,6 +132,7 @@ class SpotifyUser:
         self.sp = None
         self.playing_uri: Optional[str] = None
         self.song_ends_at: Optional[float] = None
+        self.is_podcast: bool = False  # whether get_spotipy_info last returned one
         self._last_context: Tuple[Optional[str], str] = (None, "")
         self.dt = None
         self.ctx_io = LocalJsonIO()
@@ -282,7 +283,7 @@ class SpotifyUser:
         self._ensure_fresh_token()
         spotify_logger.disabled = True
         try:
-            playing = self.sp.current_user_playing_track()
+            playing = self._ask_whats_playing()
         except SpotifyException as e:
             self._note_rate_limit(e)
             return False, SONG_CHECK_SECONDS
@@ -294,6 +295,17 @@ class SpotifyUser:
         shown = self.playing_uri
         self._note_playing(playing)
         return self.playing_uri not in (None, shown), self.next_song_check()
+
+    def _ask_whats_playing(self) -> Optional[Dict[str, Any]]:
+        """
+        What's playing now, podcasts included. Spotify leaves those out unless
+        asked, and has been known to name an episode's type but not the episode,
+        so then the fuller player endpoint gets a try.
+        """
+        playing = self.sp.currently_playing(additional_types="track,episode")
+        if playing and not playing.get('item') and playing.get('currently_playing_type') == 'episode':
+            return self.sp.current_playback(additional_types="track,episode") or playing
+        return playing
 
     def _note_playing(self, playing: Optional[Dict[str, Any]]) -> None:
         """Remembers which song is playing and when it should end."""
@@ -436,7 +448,7 @@ class SpotifyUser:
 
     @_retry_with_backoff((ReadTimeout, requests.exceptions.ConnectionError))
     def _fetch_current_user_playing_track(self) -> Optional[Dict[str, Any]]:
-        return self.sp.current_user_playing_track()
+        return self._ask_whats_playing()
 
     def get_recent_track(self) -> Optional[Dict[str, Any]]:
         """
@@ -459,7 +471,7 @@ class SpotifyUser:
         try:
             if not self._network_ok:
                 # Single probe — no retries — when we know the network is down.
-                result = self.sp.current_user_playing_track()
+                result = self._ask_whats_playing()
                 self._network_ok = True
                 logger.info("Network restored for %s", self.name)
                 return result
@@ -506,12 +518,20 @@ class SpotifyUser:
                 track_image_link: link to the track image
                 album_name: name of the album
         """
+        self.is_podcast = recent['item'].get('type') == 'episode'
         context_type, context_name = self.get_context_from_json(recent)
         time_passed = " is listening to"
-        track_name, artists = recent['item']['name'], recent['item']['artists']
-        artist_name = ', '.join(artist['name'] for artist in artists)
+        track_name, timestamp = recent['item']['name'], recent["timestamp"]
+        if self.is_podcast:
+            artist_name = (recent['item'].get('show') or {}).get('name') or ""
+            # Spotify's history has no podcasts, so what's saved here is all there is
+            # once this ends. Its timestamp is when the episode was started or paused.
+            if recent.get('is_playing', True):
+                timestamp = int(time.time() * 1000)
+        else:
+            artist_name = ', '.join(artist['name'] for artist in recent['item']['artists'])
         track_image_link, album_name = self.get_track_image_and_album(recent)
-        current_info = self.create_current_info(recent["timestamp"], context_type, context_name, time_passed, track_name, artist_name, track_image_link, album_name)
+        current_info = self.create_current_info(timestamp, context_type, context_name, time_passed, track_name, artist_name, track_image_link, album_name)
         self.ctx_io.write_json_ctx(current_info, self.right_side)
         logger.info("%s: %s, %s by %s playing from from %s %s", self.name, time_passed, track_name, artist_name, context_name, context_type)
         return track_name, artist_name, time_passed, context_type, context_name, track_image_link, album_name
@@ -536,8 +556,13 @@ class SpotifyUser:
     def _get_album_art_and_name(track: Dict[str, Any]) -> Tuple[Optional[str], str]:
         """
         Returns a track's cover link and album name. Local files have no cover,
-        and no album name either when the file isn't tagged with one.
+        and no album name either when the file isn't tagged with one. For a
+        podcast episode, its show stands in for the album.
         """
+        if track.get('type') == 'episode':
+            show = track.get('show') or {}
+            images = track.get('images') or show.get('images') or []
+            return images[0]['url'] if images else None, show.get('name') or ""
         album = track.get('album') or {}
         images = album.get('images') or []
         return images[0]['url'] if images else None, album.get('name') or ""
@@ -561,6 +586,7 @@ class SpotifyUser:
         """
         return {
             "unix_timestamp": unix_timestamp,
+            "podcast": self.is_podcast,
             "context_type": context_type, 
             "context_name": context_name, 
             "time_passed": time_passed, 
@@ -654,6 +680,7 @@ class SpotifyUser:
         if not tracks:
             logger.info("No recently played items for %s — using stored context", self.name)
             return self.get_stored_json_info(self.ctx_io.read_json_ctx(self.right_side))
+        self.is_podcast = False
         track = tracks[0]
         track_name, artists = track['track']['name'], track['track']['artists']
         track_image_link, album_name = self._get_album_art_and_name(track['track'])
@@ -682,6 +709,9 @@ class SpotifyUser:
         """
         context_type, context_name = "", ""
         context_json = track_json.get('context')
+        item = track_json.get('item') or {}
+        if item.get('type') == 'episode' and (not context_json or context_json['type'] == 'show'):
+            return "show", (item.get('show') or {}).get('name') or ""
 
         if context_json:
             context_type = context_json['type']
@@ -745,6 +775,7 @@ class SpotifyUser:
         if not context_json:
             return "Not Available", "Failed to get Spotify Data", "", "Failed", "Failed", None, "Failed"
 
+        self.is_podcast = context_json.get('podcast', False)
         track_name = context_json['track_name']
         artist_name = context_json['artist_name']
         context_type = context_json['context_type']

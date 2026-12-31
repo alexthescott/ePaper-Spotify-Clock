@@ -76,6 +76,7 @@ class Clock:
         self.ctx_type_1: str = ""
         self.ctx_title_1: str = ""
         self.old_album_name1: str = ""
+        self.old_image_link: Optional[str] = ""
         self.album_name_1: str = ""
         self.spotify_user_2: Optional[SpotifyUser] = SpotifyUser(self.ds.name_2, self.ds.single_user, main_user=False) if not self.ds.single_user else None
         self.ctx_type_2: str = ""
@@ -448,7 +449,7 @@ class Clock:
         if self.spotify_user_1 in self.logged_out:
             self.draw_login(self.spotify_user_1, on_right=self.ds.single_user and not self.ds.album_art_right_side)
             return
-        self.old_album_name1 = self.album_name_1
+        self.old_album_name1, self.old_image_link = self.album_name_1, self.track_image_link
         try:
             self.track_1, self.artist_1, self.time_since_1, self.ctx_type_1, self.ctx_title_1, self.track_image_link, self.album_name_1 = self.spotify_user_1.get_spotipy_info()
         except Exception as e:
@@ -499,7 +500,7 @@ class Clock:
         if self.ds.detailed_weather_forecast:
             self.handle_detailed_weather_forecast(context_pos)
         else:
-            self.image_obj.draw_spot_context("album", self.album_name_1, context_pos[0], context_pos[1])
+            self.image_obj.draw_spot_context("show" if self.spotify_user_1.is_podcast else "album", self.album_name_1, context_pos[0], context_pos[1])
         self.handle_album_art(album_pos)
 
     def handle_logged_out_album(self, album_pos: Tuple[int, int]) -> None:
@@ -539,10 +540,10 @@ class Clock:
         if self.draw_detailed_weather:
             self.set_four_hour_forecast()
             self.image_obj.draw_detailed_weather_border()
-            self.image_obj.detailed_weather_album_name(self.album_name_1)
+            self.image_obj.detailed_weather_album_name(self.album_name_1, self.spotify_user_1.is_podcast)
             self.image_obj.draw_detailed_weather_information(self.four_hour_forecast)
         else:
-            self.image_obj.draw_spot_context("album", self.album_name_1, context_pos[0], context_pos[1])
+            self.image_obj.draw_spot_context("show" if self.spotify_user_1.is_podcast else "album", self.album_name_1, context_pos[0], context_pos[1])
 
     def handle_album_art(self, album_pos: Tuple[int, int]) -> None:
         """
@@ -557,7 +558,8 @@ class Clock:
             time_str (str): The time string to be displayed.
             album_pos (Tuple[int, int]): The position to draw the album image.
         """
-        self.get_new_album_art = self.old_album_name1 != self.album_name_1 or self.get_new_album_art
+        # Episodes of one show can each have their own cover
+        self.get_new_album_art = self.old_album_name1 != self.album_name_1 or self.old_image_link != self.track_image_link or self.get_new_album_art
         got_new_album_art = False
         if self.get_new_album_art and self.track_image_link:
             got_new_album_art = self.misc.get_album_art(self.track_image_link)
@@ -613,7 +615,7 @@ class Clock:
         - spotify_user (User): The Spotify user object.
         - time_since (str): The time since the track was played.
         """
-        ctx_type_is_album = ctx_type == "album"
+        ctx_type_is_album = ctx_type in ("album", "show")  # named elsewhere on the screen already
         track_line_count, track_text_size = self.image_obj.draw_track_text(track, x, y)
         y = 210 if ctx_type_is_album else 190
         self.image_obj.draw_artist_text(artist, track_line_count, track_text_size, x, y)

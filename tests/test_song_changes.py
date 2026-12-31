@@ -29,31 +29,31 @@ def user(save_token, monkeypatch):
 
 
 def test_notices_only_a_different_song(user):
-    user.sp.current_user_playing_track.return_value = playing("song:1", progress=40)
+    user.sp.currently_playing.return_value = playing("song:1", progress=40)
     assert user.check_song() == (False, 30)
-    user.sp.current_user_playing_track.return_value = playing("song:2")
+    user.sp.currently_playing.return_value = playing("song:2")
     assert user.check_song()[0] is True
 
 
 def test_checks_right_after_the_song_should_end(user):
-    user.sp.current_user_playing_track.return_value = playing("song:1", progress=190, duration=200)
+    user.sp.currently_playing.return_value = playing("song:1", progress=190, duration=200)
     assert user.check_song()[1] == pytest.approx(12, abs=0.1)
 
 
 @pytest.mark.parametrize("nothing", [None, {"item": None}, playing("song:1", is_playing=False)])
 def test_stops_checking_when_nothing_is_playing(user, nothing):
-    user.sp.current_user_playing_track.return_value = nothing
+    user.sp.currently_playing.return_value = nothing
     assert user.check_song() == (False, None)
 
 
 def test_rate_limit_stops_every_kind_of_request(user):
-    user.sp.current_user_playing_track.side_effect = SpotifyException(429, -1, "slow down", headers={"Retry-After": "7200"})
+    user.sp.currently_playing.side_effect = SpotifyException(429, -1, "slow down", headers={"Retry-After": "7200"})
     user.check_song()
     changed, wait = user.check_song()
     assert not changed and wait == pytest.approx(7200, abs=5)
     user.get_spotipy_info()
     user.get_recently_played_track()
-    assert user.sp.current_user_playing_track.call_count == 1
+    assert user.sp.currently_playing.call_count == 1
     assert not user.sp.current_user_recently_played.called
     other = SpotifyUser("You", single_user=False, main_user=False)
     assert other.is_rate_limited()  # the limit is shared
@@ -119,7 +119,7 @@ def simulate(monkeypatch):
         user.sp, user.needs_reauth, user.token_expires_at = MagicMock(), False, None
         elapsed = lambda: (now[0] - start).total_seconds()
 
-        def fetch():
+        def fetch(**kwargs):
             result.requests += 1
             begun, uri = [s for s in songs if s[0] * 60 <= elapsed()][-1]
             ends = next((s[0] for s in songs if s[0] > begun), 10 ** 6)
@@ -143,7 +143,7 @@ def simulate(monkeypatch):
         monkeypatch.setattr("lib.clock.time", lambda: now[0].timestamp())
         monkeypatch.setattr("lib.spotify_user.time.time", lambda: now[0].timestamp())
         monkeypatch.setattr(user, "_ensure_fresh_token", lambda: None)
-        user.sp.current_user_playing_track.side_effect = fetch
+        user.sp.currently_playing.side_effect = fetch
         monkeypatch.setattr(clock, "pause", pause)
         monkeypatch.setattr(clock, "build_image", lambda time_str: user._note_playing(fetch()))
         monkeypatch.setattr(clock, "draw_to_epd", draw_to_epd)
