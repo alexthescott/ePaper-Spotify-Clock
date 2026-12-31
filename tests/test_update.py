@@ -10,7 +10,7 @@ from tests.conftest import REPO
 from tools.merge_settings import merge
 
 FAKE = {
-    "sudo": 'echo "$*" >> "$FAKE_DIR/sudo.log"; [ "$1" != systemctl ] || cp lib/clock.py "$FAKE_DIR/running"',
+    "sudo": '[ "$1" != -v ] || [ -e "$FAKE_DIR/knows-password" ] || exit 1; [ "$1" != -n ] || [ ! -e "$FAKE_DIR/needs-password" ] || exit 1; echo "$*" >> "$FAKE_DIR/sudo.log"; [ "$1" != systemctl ] || cp lib/clock.py "$FAKE_DIR/running"',
     "journalctl": 'grep -q BROKEN "$FAKE_DIR/running" && echo "Traceback" || echo "Sleeping EPD"',
 }
 SETTINGS = "config/display_settings.json"
@@ -97,6 +97,20 @@ def test_does_nothing_when_up_to_date(pi):
     result = pi.update()
     assert result.returncode == 0 and "Already up to date" in result.stdout
     assert not (pi.fake / "sudo.log").exists()
+
+
+@pytest.mark.parametrize("files, updated", [
+    ([], True),  # sudo never asks on this Pi, though `sudo -v` still would
+    (["needs-password", "knows-password"], True),
+    (["needs-password"], False),
+])
+def test_asks_for_a_password_only_if_the_pi_needs_one(pi, files, updated):
+    for name in files:
+        (pi.fake / name).touch()
+    pi.release({"lib/clock.py": "VERSION = 2\n"})
+    result = pi.update()
+    assert (result.returncode == 0) is updated and pi.version() == ("new" if updated else "old")
+    assert updated or "needs your password" in result.stderr
 
 
 def test_removed_settings_stay_removed():

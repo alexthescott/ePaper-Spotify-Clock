@@ -47,7 +47,7 @@ main() {
 
   say "New in this update:"
   git log --format='    %h %s' "$old..$new"
-  sudo -v || die "restarting the clock needs your password"
+  sudo -n true 2>/dev/null || sudo -v || die "restarting the clock needs your password"
 
   saved=$(mktemp -d) || exit 1
   cp -p $SETTINGS "$saved/mine.json" || die "couldn't back up $SETTINGS"

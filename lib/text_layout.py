@@ -2,6 +2,7 @@
 Fits text into the clock's columns. Widths are summed letter by letter, on the
 whole pixels these fonts are drawn on.
 """
+import unicodedata
 from functools import lru_cache
 from typing import List, Tuple
 
@@ -31,6 +32,26 @@ def pixel_font(name: str, size: int) -> ImageFont.FreeTypeFont:
     letters on whole pixels: some Pillow builds default to Raqm, which doesn't.
     """
     return RememberingFont(FONTS[name], size, layout_engine=ImageFont.Layout.BASIC)
+
+
+@lru_cache(maxsize=4096)
+def _is_in_font(letter: str) -> bool:
+    """Whether our main font has this character. It draws one it lacks the same way as U+FFFF, which no font has."""
+    font = pixel_font("DS", 16)
+    mask, missing = font.getmask(letter), font.getmask("\uffff")
+    return mask.size != missing.size or bytes(mask) != bytes(missing)
+
+
+def drawable(text: str) -> str:
+    """
+    Leaves out what our font can't draw, such as stacked accents and rare
+    scripts, instead of showing black boxes. "?" stands in if nothing is left.
+    """
+    text = unicodedata.normalize("NFC", text)
+    if all(map(_is_in_font, text)):
+        return text
+    kept = "".join(letter for letter in text if _is_in_font(letter))
+    return " ".join(kept.split()) or "?"
 
 
 @lru_cache(maxsize=4096)

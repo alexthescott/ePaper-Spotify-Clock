@@ -2,7 +2,6 @@
 Draws the clock's screen with Pillow, for the Waveshare 4.2inch e-Paper Module:
 https://www.waveshare.com/wiki/4.2inch_e-Paper_Module
 """
-import unicodedata
 from datetime import datetime as dt
 from functools import lru_cache
 from typing import List, Optional, Tuple
@@ -11,7 +10,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from lib.clock_logging import logger
 from lib.display_settings import display_settings
-from lib.text_layout import fits_on_a_line, join_words, pixel_font, split_am_pm, text_width, truncate, wrap_text
+from lib.text_layout import drawable, fits_on_a_line, join_words, pixel_font, split_am_pm, text_width, truncate, wrap_text
 
 WIDTH, HEIGHT = 400, 300
 BLACK, WHITE = 0, 255
@@ -96,7 +95,7 @@ class Draw:
         Returns:
             The number of lines, and roughly how tall each one is.
         """
-        track_name = unicodedata.normalize("NFC", track_name)
+        track_name = drawable(track_name)
 
         lines = join_words(self.DSfnt64, track_name.split(" "))
         if len(lines) <= 2 and fits_on_a_line(self.DSfnt64, lines):
@@ -114,7 +113,7 @@ class Draw:
 
     def draw_artist_text(self, artist_name: str, track_line_count: int, track_height: int, x: int, bottom: int) -> None:
         """Draws the artists as large as they fit between the track's name and bottom."""
-        artist_name = unicodedata.normalize("NFC", artist_name)
+        artist_name = drawable(artist_name)
 
         words = artist_name.split(" ")
         track_leaves_room = track_line_count + len(words) <= 3 if track_height == 55 else track_line_count < 4
@@ -136,7 +135,7 @@ class Draw:
         """Names the playlist, album, artist or show that's playing, next to its icon."""
         if not context_type or not context_text:
             return
-        text, _ = truncate(self.DSfnt16, unicodedata.normalize("NFC", context_text), CONTEXT_WIDTH)
+        text, _ = truncate(self.DSfnt16, drawable(context_text), CONTEXT_WIDTH)
         self.image_draw.text((x, y), text, font=self.DSfnt16)
         icon = self.music_icons.get(context_type.lower(), self.music_icons["failure"])
         self.image_obj.paste(icon, (x - 24, y - 4))
@@ -153,7 +152,7 @@ class Draw:
 
     def detailed_weather_album_name(self, album_name: str, is_podcast: bool = False) -> None:
         x, y = 253 if self.ds.album_art_right_side else 53, 10
-        text, is_cut = truncate(self.DSfnt32, unicodedata.normalize("NFC", album_name), ALBUM_NAME_WIDTH)
+        text, is_cut = truncate(self.DSfnt32, drawable(album_name), ALBUM_NAME_WIDTH)
         if not is_cut:
             self.image_obj.paste(self.music_icons["show" if is_podcast else "album"], (x + ALBUM_NAME_WIDTH - 4, y + 3))
         self.image_draw.text((x, y), text, font=self.DSfnt32)

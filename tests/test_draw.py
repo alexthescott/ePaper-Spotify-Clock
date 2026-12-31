@@ -8,7 +8,7 @@ from PIL import Image, ImageFont
 
 from lib.album_art import AlbumArt
 from lib.draw import Draw
-from lib.text_layout import pixel_font, text_width, wrap_text
+from lib.text_layout import drawable, pixel_font, text_width, wrap_text
 
 FONT = "ePaperFonts/Nintendo-DS-BIOS.ttf"
 COLUMN_WIDTH = 194
@@ -105,3 +105,24 @@ def test_dark_mode_inverts(draw, mode):
     draw.dark_mode_flip()
     assert draw.image_obj.getpixel((0, 0)) == 255
     assert draw.image_obj.getpixel((1, 0)) == 0
+
+
+@pytest.mark.parametrize("text, drawn", [
+    ("Dvořák 夜に駆ける 작은 (Live)  x2", "Dvořák 夜に駆ける 작은 (Live)  x2"),  # untouched, spaces too
+    ("Dvor\u030ca\u0301k", "Dvořák"),  # accents sent separately
+    ("(\u0338\u0322\u031b)v\u0334\u0322 \u0fc3\u0942 OOoo\u263c\u20dd", "()v OOoo\u263c"),  # a real title has 200 more like these
+    ("\u0fc3\u0942", "?"),
+    ("", ""),
+])
+def test_characters_the_font_lacks_are_left_out(text, drawn):
+    assert drawable(text) == drawn
+
+
+def test_every_name_on_the_screen_is_drawable(draw):
+    def screen(name):
+        draw.clear_image()
+        draw.draw_artist_text(name, *draw.draw_track_text(name, 5, 26), 5, 190)
+        draw.draw_spot_context("playlist", name, 25, 204)
+        draw.detailed_weather_album_name(name)
+        return draw.get_image_obj().tobytes()
+    assert screen("So\u0338ng\ua411") == screen("Song")
