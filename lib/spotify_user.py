@@ -450,8 +450,18 @@ class SpotifyUser:
                 album_name: name of the album, or None if not a single user
         """
         if self.single_user:
-            return recent['item']['album']['images'][0]['url'], recent['item']['album']['name']
+            return self._get_album_art_and_name(recent['item'])
         return None, None
+
+    @staticmethod
+    def _get_album_art_and_name(track: Dict[str, Any]) -> Tuple[Optional[str], str]:
+        """
+        Returns a track's cover link and album name. Local files have no cover,
+        and no album name either when the file isn't tagged with one.
+        """
+        album = track.get('album') or {}
+        images = album.get('images') or []
+        return images[0]['url'] if images else None, album.get('name') or ""
 
     def create_current_info(self, unix_timestamp: int, context_type: str, context_name: str, time_passed: str, track_name: str, artist_name: str, track_image_link: Optional[str], album_name: Optional[str]) -> Dict[str, Union[int, str, Optional[str]]]:
         """
@@ -566,8 +576,7 @@ class SpotifyUser:
             return self.get_stored_json_info(self.ctx_io.read_json_ctx(self.right_side))
         track = tracks[0]
         track_name, artists = track['track']['name'], track['track']['artists']
-        track_image_link = track['track']['album']['images'][0]['url']
-        album_name = track['track']['album']['name']
+        track_image_link, album_name = self._get_album_art_and_name(track['track'])
         artist_name = ', '.join(artist['name'] for artist in artists)
         last_timestamp = track['played_at']
         timestamp = datetime.strptime(last_timestamp, '%Y-%m-%dT%H:%M:%S.%fZ')
@@ -600,7 +609,10 @@ class SpotifyUser:
         else:
             context_type = "album"
             track_info = track_json.get('track') or track_json.get('item')
-            context_uri = track_info['album']['uri']
+            album = track_info.get('album') or {}
+            context_uri = album.get('uri')
+            if not context_uri:  # local files aren't in Spotify's catalog, so there's nothing to look up
+                return context_type, album.get('name') or ""
 
         context_fetchers = {
             'playlist': self.sp.playlist,
