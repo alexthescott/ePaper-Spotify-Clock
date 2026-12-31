@@ -1,8 +1,9 @@
 """Local files: Spotify plays them, but has no cover or album page for them."""
-from datetime import datetime
+import io
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 from PIL import Image, ImageChops
 
 from lib.clock import Clock
@@ -19,7 +20,7 @@ def local_track(album="Demo Tape", artist="My Band"):
 def user(save_token):
     save_token()
     user = SpotifyUser("Me", single_user=True)
-    user.sp, user.dt = MagicMock(), datetime
+    user.sp = MagicMock()
     user.sp.album.side_effect = TypeError("spotipy can't look up None")
     return user
 
@@ -36,18 +37,13 @@ def test_recently_played_local_file(user):
     assert info[0] == "Garage Take 3" and info[-2:] == (None, "Demo Tape")
 
 
-def test_local_file_replaces_the_previous_cover_with_na():
+def test_local_file_replaces_the_previous_cover_with_na(monkeypatch):
     clock = Clock()
-    for size in ("resize", "thumbnail"):
-        side = 46 if size == "thumbnail" else 200
-        Image.new("RGB", (side, side), "black").save(f"cache/album_art/AlbumImage_{size}.PNG")
-    clock.image_obj.draw_album_image(False)  # a normal track was showing, NA has never been drawn
+    black = io.BytesIO()
+    Image.new("RGB", (300, 300), "black").save(black, "PNG")
+    monkeypatch.setattr(requests, "get", lambda link, timeout: MagicMock(content=black.getvalue()))
+    assert clock.album_art.show("https://i/1").full.getextrema() == (0, 0)  # a normal track was showing
 
-    clock.track_image_link, clock.album_name_1 = None, "Demo Tape"
-    clock.flip_to_dark = False
-    clock.image_obj.clear_image()
-    clock.handle_album_art((0, 0))
-
-    na = Image.open("cache/album_art/NA_dither.PNG").convert("L")
-    shown = clock.image_obj.get_image_obj().convert("L").crop((0, 0, *na.size))
-    assert ImageChops.difference(shown, na).getbbox() is None
+    shown = clock.album_art.show(None).full
+    assert shown.getextrema() != (0, 0)
+    assert ImageChops.difference(shown, clock.album_art.not_available().full).getbbox() is None

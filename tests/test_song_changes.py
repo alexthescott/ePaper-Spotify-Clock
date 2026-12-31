@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-import requests
 from spotipy.exceptions import SpotifyException
 
 from lib.clock import Clock
@@ -68,7 +67,7 @@ def test_rate_limit_stops_every_kind_of_request(user):
     changed, wait = user.check_song()
     assert not changed and wait == pytest.approx(7200, abs=5)
     user.get_spotipy_info()
-    user.get_recently_played_track()
+    user._recently_played()
     assert user.sp.currently_playing.call_count == 1
     assert not user.sp.current_user_recently_played.called
     other = SpotifyUser("You", single_user=False, main_user=False)

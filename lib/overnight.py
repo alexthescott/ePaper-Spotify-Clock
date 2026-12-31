@@ -1,7 +1,7 @@
 """
 The night screen, up from 10pm to 6am unless someone is listening: tonight's
-moon and stars, and the coming day's forecast, plus the time on displays that can change it
-without redrawing everything.
+moon and stars, and the coming day's forecast, plus the time on displays that
+can change it without redrawing everything.
 
 Icons/moon/full_moon.png is NASA's "Full Moon" (GSFC_20171208_Archive_e001861),
 rendered from Lunar Reconnaissance Orbiter data. Credit: NASA/Goddard Space
@@ -10,11 +10,14 @@ Flight Center Scientific Visualization Studio.
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional, Tuple
+from functools import lru_cache
+from typing import List, Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageOps
 
+from lib.album_art import to_four_grays
 from lib.stars import visible_stars
+from lib.text_layout import pixel_font, split_am_pm
 
 BLACK, DARK, LIGHT, WHITE = 0x00, 0x80, 0xC0, 0xFF
 WIDTH, HEIGHT = 400, 300
@@ -62,26 +65,46 @@ def _fit(draw, text: str, font, width: int) -> str:
     return text.rstrip() + "..."
 
 
+EARTHSHINE = 0.13  # how bright the moon's dark side is, compared to its lit side
+EARTHSHINE_LIGHT = EARTHSHINE ** (1 / 0.7)
+
+
+@lru_cache(maxsize=1)
+def _moon_surface(diameter: int) -> List[Tuple[int, float, float, float, int, int]]:
+    """
+    Everything about the moon that doesn't depend on its phase. For each pixel:
+    its index, the directions right and toward us its surface faces, how bright
+    the surface is, and its shades in full darkness and full sunlight.
+    """
+    photo = Image.open("Icons/moon/full_moon.png").convert("L").resize((diameter, diameter), Image.Resampling.LANCZOS).tobytes()
+    radius = diameter / 2
+    surface = []
+    for i, shade in enumerate(photo):
+        right, down = (i % diameter + 0.5) / radius - 1, (i // diameter + 0.5) / radius - 1
+        across = right * right + down * down
+        if across < 1:
+            brightness = (shade / 255) ** 1.35 * 1.45
+            surface.append((i, right, math.sqrt(1 - across), brightness, int(brightness * EARTHSHINE * 255), min(255, int(brightness * 255))))
+    return surface
+
+
+@lru_cache(maxsize=1)
 def render_moon(diameter: int, phase: float) -> Image.Image:
     """The full moon photo, lit from the sun's direction for this phase."""
-    photo = Image.open("Icons/moon/full_moon.png").convert("L").resize((diameter, diameter), Image.Resampling.LANCZOS)
-    pixels = photo.load()
     angle = 2 * math.pi * phase
-    sun_x, sun_z = math.sin(angle), -math.cos(angle)
-    radius = diameter / 2
-    for y in range(diameter):
-        for x in range(diameter):
-            nx, ny = (x + 0.5) / radius - 1, (y + 0.5) / radius - 1
-            across = nx * nx + ny * ny
-            if across >= 1:
-                pixels[x, y] = BLACK
-                continue
-            light = nx * sun_x + math.sqrt(1 - across) * sun_z
-            # The moon is about as bright at its edge as in its middle, so light
-            # falls off only near the shadow. The dark side gets a little earthshine.
-            brightness = max(0.13, min(1.0, max(light, 0) * 3) ** 0.7)
-            pixels[x, y] = min(255, int(((pixels[x, y] / 255) ** 1.35) * 1.45 * brightness * 255))
-    return photo
+    sun_right, sun_toward_us = math.sin(angle), -math.cos(angle)
+    pixels = bytearray(diameter * diameter)
+    for i, right, toward_us, brightness, dark, lit in _moon_surface(diameter):
+        # The moon is about as bright at its edge as in its middle, so light
+        # falls off only near the shadow.
+        light = (right * sun_right + toward_us * sun_toward_us) * 3
+        if light >= 1:
+            pixels[i] = lit
+        elif light <= EARTHSHINE_LIGHT:
+            pixels[i] = dark
+        else:
+            pixels[i] = min(255, int(brightness * light ** 0.7 * 255))
+    return Image.frombytes("L", (diameter, diameter), bytes(pixels))
 
 
 def _star(draw, x: int, y: int, magnitude: float) -> None:
@@ -126,12 +149,12 @@ class TimeSpot:
     box: Tuple[int, int, int, int]
 
 
-def _time_fonts(draw, size: int):
-    return draw.DSfnt64.font_variant(size=size), draw.DSfnt64.font_variant(size=size // 2)
+def _time_fonts(size: int):
+    return pixel_font("DS", size), pixel_font("DS", size // 2)
 
 
 def _time_spot(draw, center: int, y: int, size: int) -> TimeSpot:
-    large, small = _time_fonts(draw, size)
+    large, small = _time_fonts(size)
     length = draw.image_draw.textlength
     widest = 4 * max(length(digit, font=large) for digit in "0123456789") + length(":", font=large)
     widest += max(length("am", font=small), length("pm", font=small))
@@ -144,9 +167,8 @@ def _time_spot(draw, center: int, y: int, size: int) -> TimeSpot:
 def draw_night_time(draw, time_str: str) -> None:
     """Draws or replaces the time, in the pure black and white a partial update needs."""
     spot = draw.night_time_spot
-    large, small = _time_fonts(draw, spot.size)
-    am_pm = time_str[-2:] if time_str.endswith(("am", "pm")) else ""
-    digits = time_str[:-2] if am_pm else time_str
+    large, small = _time_fonts(spot.size)
+    digits, am_pm = split_am_pm(time_str)
     digits_width = draw.image_draw.textlength(digits, font=large)
     x = spot.center - int(digits_width + draw.image_draw.textlength(am_pm, font=small)) // 2
     draw.image_draw.rectangle(spot.box, fill=BLACK)
@@ -160,7 +182,7 @@ def _draw_date_only(draw, now: datetime, time_str: Optional[str]) -> None:
     for text in (now.strftime("%A"), now.strftime("%b %-d")):
         size = 96 if time_str else 160  # the pixel font is only sharp at multiples of 16
         while True:
-            font = draw.DSfnt64.font_variant(size=size)
+            font = pixel_font("DS", size)
             box = draw.image_draw.textbbox((0, 0), text, font=font)
             if box[2] - box[0] <= WIDTH - 30:
                 break
@@ -222,7 +244,7 @@ def draw_overnight(draw, now: datetime, forecast: Optional[Forecast], location: 
     if location[0] < 0:
         moon = moon.rotate(180)  # it looks upside down from the southern hemisphere
     if draw.image_mode == "L":
-        moon = moon.convert("RGB").quantize(palette=draw._four_gray_palette, dither=Image.Dither.FLOYDSTEINBERG).convert("L")
+        moon = to_four_grays(moon)
     disc = Image.new("L", moon.size, 0)
     ImageDraw.Draw(disc).ellipse((0, 0, diameter - 1, diameter - 1), fill=255)
     draw.image_obj.paste(moon, (left, middle - diameter // 2), disc)

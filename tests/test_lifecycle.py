@@ -42,7 +42,9 @@ def test_weather_errors_do_not_log_the_api_key(monkeypatch):
     def fail(url, timeout):
         raise requests.exceptions.HTTPError(f"401 Client Error for url: {url}")
     monkeypatch.setattr(requests, "get", fail)
-    Weather().set_local_weather_json()
+    weather = Weather()
+    weather.lat_long = (1.0, 2.0)
+    weather.get_current_temperature_info()
     assert logged and not any("DUMMY_OW_KEY" in line for line in logged)
 
 

@@ -10,7 +10,7 @@ from PIL import Image, ImageChops
 from lib.clock import Clock
 from lib.display_settings import DisplaySettings
 from lib.draw import Draw
-from lib.partial_update import to_plane, wake_update_sleep
+from lib.panel import to_plane, wake_update_sleep
 
 
 @pytest.fixture

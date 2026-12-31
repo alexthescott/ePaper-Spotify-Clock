@@ -1,8 +1,9 @@
-import os
+"""The weather outside, from OpenWeather."""
 import json
-from datetime import date, datetime, timedelta
-from time import localtime, strftime
-from typing import Dict, NoReturn, Optional, Tuple, Union
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime
+from time import time
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
 
 import requests
 
@@ -10,345 +11,243 @@ from lib.clock_logging import logger
 from lib.display_settings import display_settings
 from lib.overnight import Forecast
 
-class WeatherInfo:
-    def __init__(self, temp: Union[int, str], temp_max: Union[int, str], temp_min: Union[int, str]):
-        self.temp = temp
-        self.temp_max = temp_max
-        self.temp_min = temp_min
+DARK_AFTER_SUNSET_SECONDS = 24 * 60
+DARK_UNTIL_HOUR = 6
 
-class SunsetInfo:
-    def __init__(self, sunset_hour: int, sunset_minute: int):
-        self.sunset_hour = sunset_hour
-        self.sunset_minute = sunset_minute
+GEOCODING_URL = "https://api.openweathermap.org/geo/1.0/zip"
 
-class FourHourForecast:
-    def __init__(self, forecast_data: Dict[str, Dict[str, Union[int, str]]]):
-        self.forecast_data = forecast_data
 
-class Weather():
+class Temperatures(NamedTuple):
+    """Each is "NA" while it's unknown."""
+    now: Union[int, str]
+    high: Union[int, str]
+    low: Union[int, str]
+
+
+NO_TEMPERATURES = Temperatures("NA", "NA", "NA")
+
+SunsetTime = Tuple[Optional[int], Optional[int]]  # hour and minute
+HourlyForecast = Dict[str, Dict[str, Union[int, str]]]  # {"7PM": {"temp": 60, "desc_icon_id": "02n"}}
+
+
+def is_dark_out(sunset: Optional[SunsetTime]) -> bool:
+    if sunset is None or None in sunset:
+        logger.error("The time of sunset isn't known")
+        return False
+    now = datetime.now()
+    return now.hour < DARK_UNTIL_HOUR or (now.hour, now.minute) >= tuple(sunset)
+
+
+class Feed:
     """
-    Initializes the Weather class.
-
-    Loads display settings, credentials, and sets up URLs for OpenWeather API.
-    Retrieves the current location's zipcode and latitude/longitude.
-    Used to get the weather and sunset time for the current location
+    One kind of OpenWeather reply. The latest is kept, to be used again while
+    it's fresh, and for as long as it takes when OpenWeather can't be reached.
     """
-    def __init__(self):
+    FRESH_SECONDS = 14 * 60  # just under how often the clock asks for the weather
+
+    def __init__(self, name: str, url: str, cache_path: Optional[str] = None):
+        """cache_path is for replies that are still useful after a restart."""
+        self.name, self.url, self.cache_path = name, url, cache_path
+        self.query, self.fetched_at, self.reply = "", 0.0, None
+
+    def get(self, query: str, key: str) -> Optional[Dict[str, Any]]:
+        """The latest reply to this query, or None if there has never been one."""
+        if self.query != query:
+            self.query, self.fetched_at, self.reply = query, 0.0, None
+            self._load()
+        if not 0 <= time() - self.fetched_at < self.FRESH_SECONDS:
+            self._fetch(key)
+        return self.reply
+
+    def _fetch(self, key: str) -> None:
+        try:
+            response = requests.get(f"{self.url}?{self.query}&appid={key}", timeout=20)
+            response.raise_for_status()
+            self.reply, self.fetched_at = response.json(), time()
+        except requests.exceptions.RequestException as e:
+            logger.error("OpenWeather request failed: %s", redact(e, key))
+            return
+        logger.info("%s API response: %s", self.name, response.status_code)
+        self._save()
+
+    def _load(self) -> None:
+        if not self.cache_path:
+            return
+        try:
+            with open(self.cache_path, encoding="utf-8") as f:
+                saved = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return
+        if saved.get("query") == self.query:
+            self.reply, self.fetched_at = saved["reply"], saved["fetched_at"]
+
+    def _save(self) -> None:
+        if not self.cache_path:
+            return
+        text = json.dumps({"query": self.query, "fetched_at": self.fetched_at, "reply": self.reply})
+        try:
+            with open(self.cache_path, "w", encoding="utf-8") as f:
+                f.write(text)
+        except OSError as e:
+            logger.error("Failed to write %s: %s", self.cache_path, e)
+
+
+def redact(error: Exception, key: str) -> str:
+    """requests puts the full URL, API key included, in its error messages."""
+    return str(error).replace(key, "<ow_key>")
+
+
+class Weather:
+    def __init__(self) -> None:
         self.ds = display_settings
-        self.local_weather_json = None
-        self.local_weather_forecast_json = None
-        self.one_call_json = None
-        self.url_units = "units=metric" if self.ds.metric_units else "units=imperial"
-        self.ow_current_url = "https://api.openweathermap.org/data/2.5/weather?"
-        self.ow_one_call_url = "https://api.openweathermap.org/data/3.0/onecall?"
-        self.ow_forecast_url = "https://api.openweathermap.org/data/2.5/forecast?"
-        self.ow_geocoding_url = "https://api.openweathermap.org/geo/1.0/zip?"
-        self.load_credentials()
+        self.key = self._load_key()
+        self.now = Feed("Current Local Weather", "https://api.openweathermap.org/data/2.5/weather")
+        self.five_days = Feed("Local Weather Forecast", "https://api.openweathermap.org/data/2.5/forecast", "cache/local_weather_forecast.json")
+        self.one_call = Feed("One Call", "https://api.openweathermap.org/data/3.0/onecall", "cache/one_call_response.json")
         self.zipcode = self.ds.zip_code
-        self.lat_long = (None, None)
+        self.lat_long: Tuple[Optional[float], Optional[float]] = (None, None)
         self.locate()
 
+    @staticmethod
+    def _load_key() -> str:
+        with open("config/keys.json", encoding="utf-8") as f:
+            key = json.load(f).get("ow_key")
+        if not key:
+            raise ValueError("OpenWeather API key not found in keys.json")
+        return key
+
+    # ---- Where the clock is ----------------------------------------------------------------------
     def locate(self) -> bool:
         """
         Looks up whatever part of the location is still unknown. Called again
         on each weather refresh, so booting without a network isn't permanent.
         """
         if self.zipcode is None:
-            self.zipcode = self.get_zip_from_ip()  # not set manually, so guess from our ip
-        if None in self.lat_long:
-            self.lat_long = self.get_lat_long()
+            self.zipcode = self._zip_code_from_ip()
+        if self.zipcode is not None and None in self.lat_long:
+            self.lat_long = self._geocode(self.zipcode)
         return None not in self.lat_long
 
-    def _redact(self, error: Exception) -> str:
-        """ requests puts the full URL, API key included, in its error messages """
-        return str(error).replace(self.ow_key, "<ow_key>")
-
-    def load_credentials(self) -> NoReturn:
-        """
-        Get OpenWeather API Key from config/keys.json
-        """
-        try:
-            with open(os.path.join('config', 'keys.json'), 'r', encoding='utf-8') as f:
-                credentials = json.load(f)
-                self.ow_key = credentials.get('ow_key')
-
-            if not self.ow_key:
-                raise ValueError("OpenWeather API key not found in keys.json")
-        except FileNotFoundError as exc:
-            raise FileNotFoundError("keys.json not found in the config directory") from exc
-
-    def get_zip_from_ip(self) -> Optional[str]:
-        """
-        Get zipcode from ip address from ip-api.com then ipinfo.io if ip-api.com fails
-        Returns:
-            str: Zipcode if found, None otherwise
-        """
-        try:
-            response = requests.get('http://ip-api.com/json/', timeout=10)
-            data = response.json()
-            if 'zip' in data:
-                return data['zip']
-        except (requests.exceptions.RequestException, requests.exceptions.ConnectionError):
-            logger.error("Failed to get zipcode from http://ip-api.com/json/")
-
-        try:
-            response = requests.get('https://ipinfo.io/json', timeout=10)
-            data = response.json()
-            if 'postal' in data:
-                return data['postal']
-        except (requests.exceptions.RequestException, requests.exceptions.ConnectionError):
-            logger.error("Failed to get zipcode from https://ipinfo.io/json")
-
+    @staticmethod
+    def _zip_code_from_ip() -> Optional[str]:
+        for url, field in (("http://ip-api.com/json/", "zip"), ("https://ipinfo.io/json", "postal")):
+            try:
+                zip_code = requests.get(url, timeout=10).json().get(field)
+            except requests.exceptions.RequestException:
+                logger.error("Failed to get zipcode from %s", url)
+                continue
+            if zip_code:
+                return zip_code
         return None
 
-    def get_lat_long(self) -> Tuple[Optional[float], Optional[float]]:
-        """ 
-        Get latitude and longitude from zipcode 
-        Returns:
-            lat: Latitude of the zipcode
-            lon: Longitude of the zipcode
-        """
-        local_zip = self.zipcode
-        if local_zip is None:
+    def _geocode(self, zip_code: str) -> Tuple[Optional[float], Optional[float]]:
+        try:
+            place = requests.get(f"{GEOCODING_URL}?zip={zip_code}&appid={self.key}", timeout=10).json()
+        except requests.exceptions.RequestException as e:
+            logger.error("Failed to get lat/long from %s: %s", GEOCODING_URL, redact(e, self.key))
             return None, None
-        url = f"{self.ow_geocoding_url}zip={local_zip}&appid={self.ow_key}"
-        try:
-            response = requests.get(url, timeout=10)
-            data = response.json()
-            if 'lat' in data and 'lon' in data:
-                return data['lat'], data['lon']
-        except (requests.exceptions.RequestException, requests.exceptions.ConnectionError) as e:
-            logger.error("Failed to get lat/long from %s: %s", self.ow_geocoding_url, self._redact(e))
-        return None, None
+        return place.get("lat"), place.get("lon")
 
-    def set_one_call_json(self) -> bool:
+    # ---- What the clock shows --------------------------------------------------------------------
+    def _ask(self, *feeds: Feed) -> List[Optional[Dict[str, Any]]]:
+        """Each feed's latest reply. They're fetched at the same time, since most of that is waiting."""
+        units = "metric" if self.ds.metric_units else "imperial"
+        query = f"lat={self.lat_long[0]}&lon={self.lat_long[1]}&units={units}"
+        if len(feeds) == 1:
+            return [feeds[0].get(query, self.key)]
+        with ThreadPoolExecutor(len(feeds)) as pool:
+            return list(pool.map(lambda feed: feed.get(query, self.key), feeds))
+
+    def get_current_temperature_info(self) -> Temperatures:
         """
-        Sets the one call JSON from the OpenWeather API.
-        Returns:
-            bool: True if successful, False otherwise
-        """
-        file_path = 'cache/one_call_response.json'
-        one_call_json_is_cached = os.path.exists(file_path)
-        if one_call_json_is_cached:
-            creation_time = datetime.fromtimestamp(os.path.getctime(file_path))
-            # If the file was created less than 10 minutes ago
-            if datetime.now() - creation_time < timedelta(minutes=10):
-                with open(file_path, 'r', encoding='utf-8') as f:
-                    potential_one_call_json = json.load(f)
-                # Check if the lat and lon in the JSON match self.lat_lon
-                if all([
-                    potential_one_call_json.get('lat') == self.lat_long[0],
-                    potential_one_call_json.get('lon') == self.lat_long[1],
-                    potential_one_call_json.get('units') == ("metric" if self.ds.metric_units else "imperial"),
-                    potential_one_call_json.get('24_hour_clock') == self.ds.twenty_four_hour_clock
-                ]):
-                    self.one_call_json = potential_one_call_json
-                    logger.info("Using one_call_response.json, created at %s", creation_time.strftime("%I:%M:%S%p %m/%d/%y"))
-                    return True
+        The temperature now, and the coming days' high and low.
 
-        # If the file doesn't exist, was created more than 10 minutes ago, or fails to meet criteria, try a request call
-        one_call_url_request = f"{self.ow_one_call_url}lat={self.lat_long[0]}&lon={self.lat_long[1]}&{self.url_units}&appid={self.ow_key}"
-        try:
-            one_call_response = requests.get(one_call_url_request, timeout=20)
-            one_call_response.raise_for_status()
-        except (requests.exceptions.RequestException, requests.exceptions.ConnectionError) as e:
-            logger.error("OpenWeather request failed: %s", self._redact(e))
-            # Check/Load JSON data from if one_call_response.json exists
-            if one_call_json_is_cached:
-                creation_time = datetime.fromtimestamp(os.path.getctime(file_path))
-                logger.info("Trying to use one_call_response.json, created at %s", creation_time.strftime("%I:%M:%S%p %m/%d/%y"))
-                with open(file_path, 'r', encoding='utf-8') as f:
-                    self.one_call_json = json.load(f)
-                return True
-            return False
-
-        self.one_call_json = one_call_response.json()
-        self.one_call_json['units'] = "metric" if self.ds.metric_units else "imperial"
-        self.one_call_json['24_hour_clock'] = self.ds.twenty_four_hour_clock
-        logger.info("One Call API response: %s", one_call_response.status_code)
-        # Write the JSON response to a file
-        with open(file_path, 'w', encoding='utf-8') as f:
-            json.dump(self.one_call_json, f, indent=2)
-        return True
-
-    def set_local_weather_json(self) -> bool:
-        """
-        Sets the current local weather JSON from the OpenWeather API.
-        Returns:
-            bool: True if successful, False otherwise
-        """
-        local_weather_url_request = f"{self.ow_current_url}lat={self.lat_long[0]}&lon={self.lat_long[1]}&{self.url_units}&appid={self.ow_key}"
-        try:
-            local_weather_response = requests.get(local_weather_url_request, timeout=20)
-            local_weather_response.raise_for_status()
-        except (requests.exceptions.RequestException, requests.exceptions.ConnectionError) as e:
-            logger.error("OpenWeather request failed: %s", self._redact(e))
-            return False
-
-        self.local_weather_json = local_weather_response.json()
-        logger.info("Current Local Weather API response: %s", local_weather_response.status_code)
-        return True
-    
-    def set_local_weather_forecast_json(self) -> bool:
-        """
-        Sets the local weather forecast JSON from the OpenWeather API.
-        Returns:
-            bool: True if successful, False otherwise
-        """
-        file_path = 'cache/local_weather_forecast.json'
-        
-        if os.path.exists(file_path):
-            creation_time = datetime.fromtimestamp(os.path.getctime(file_path))
-            # If the file was created less than 10 minutes ago
-            if datetime.now() - creation_time < timedelta(minutes=10):
-                with open(file_path, 'r', encoding='utf-8') as f:
-                    self.local_weather_forecast_json = json.load(f)
-                return True
-
-        local_weather_forecast_request = f"{self.ow_forecast_url}lat={self.lat_long[0]}&lon={self.lat_long[1]}&{self.url_units}&appid={self.ow_key}"
-        try:
-            local_weather_forecast_response = requests.get(local_weather_forecast_request, timeout=20)
-            local_weather_forecast_response.raise_for_status()
-        except (requests.exceptions.RequestException, requests.exceptions.ConnectionError) as e:
-            logger.error("OpenWeather request failed: %s", self._redact(e))
-            if os.path.exists(file_path):
-                with open(file_path, 'r', encoding='utf-8') as f:
-                    self.local_weather_forecast_json = json.load(f)
-                return True
-            return False
-
-        self.local_weather_forecast_json = local_weather_forecast_response.json()
-        with open(file_path, 'w', encoding='utf-8') as f:
-            json.dump(self.local_weather_forecast_json, f, indent=4)
-
-        logger.info("Local Weather Forecast API response: %s", local_weather_forecast_response.status_code)
-        return True
-
-    def get_sunset_info(self) -> SunsetInfo:
-        """
-        Get Sunset time from OpenWeather API
-        Returns:
-            (sunset_hour: Hour of the sunset
-            sunset_minute: Minute of the sunset)
-        """
-        if not self.local_weather_json:
-            if not self.set_local_weather_json():
-                return None, None
-
-        sunset_unix = int(self.local_weather_json['sys']['sunset']) + 1440
-        sunset_hour = int(strftime('%H', localtime(sunset_unix)))
-        sunset_minute = int(strftime('%-M', localtime(sunset_unix)))
-
-        return sunset_hour, sunset_minute
-
-    def get_current_temperature_info(self) -> WeatherInfo:
-        """
-        Get current temperature, min temperature, max temperature from OpenWeather API
-        Returns:
-            temp: Current temperature
-            temp_max: Max temperature
-            temp_min: Min temperature
-            
         Fun Fact:
-            America is a strange country with broken metric promises 
+            America is a strange country with broken metric promises
             https://en.wikipedia.org/wiki/Metric_Conversion_Act
             https://www.geographyrealm.com/the-only-metric-highway-in-the-united-states/
         """
         if not self.locate():
-            return "NA", "NA", "NA"
-        
-        if not self.set_local_weather_json():
-            if not self.local_weather_json:
-                return "NA", "NA", "NA"
-        temp = round(self.local_weather_json['main']['feels_like'])
-        temp_min, temp_max = temp, temp
+            return NO_TEMPERATURES
+        feeds = [self.now, self.five_days]
+        if self.ds.use_one_call_api and self.ds.detailed_weather_forecast:
+            feeds.append(self.one_call)  # not needed here, but it will be soon
+        now, forecast, *_ = self._ask(*feeds)
+        if not now:
+            return NO_TEMPERATURES
+        temperature = round(now["main"]["feels_like"])
+        if not forecast:
+            return Temperatures(temperature, "NA", "NA")
+        hours = [hour["main"] for hour in forecast["list"]]
+        return Temperatures(
+            temperature,
+            high=max([temperature] + [round(max(hour["feels_like"], hour["temp_min"])) for hour in hours]),
+            low=min([temperature] + [round(min(hour["feels_like"], hour["temp_max"])) for hour in hours]))
 
-        if not self.set_local_weather_forecast_json():
-            if not self.local_weather_forecast_json:
-                return temp, "NA", "NA"
-        for l in self.local_weather_forecast_json['list']:
-            temp_min = min(round(l['main']['feels_like']), round(l['main']['temp_max']), temp_min)
-            temp_max = max(round(l['main']['feels_like']), round(l['main']['temp_min']), temp_max)
-        return temp, temp_max, temp_min
+    def get_sunset_info(self) -> SunsetTime:
+        """When it's dark enough for dark mode: a while after sunset."""
+        if not self.locate():
+            return None, None
+        now, = self._ask(self.now)
+        if not now:
+            return None, None
+        dark = datetime.fromtimestamp(int(now["sys"]["sunset"]) + DARK_AFTER_SUNSET_SECONDS)
+        return dark.hour, dark.minute
 
-    def get_forecast(self, date: date) -> Optional[Forecast]:
-        """
-        Get a day's high, low and conditions for the night screen, from
-        whichever OpenWeather API this clock uses.
-        Returns:
-            Forecast, or None if there isn't one for that date
-        """
+    def get_four_hour_forecast(self) -> Optional[HourlyForecast]:
+        """The next four forecasts: every other hour from One Call, or else every third hour."""
         if not self.locate():
             return None
         if self.ds.use_one_call_api:
-            if not self.set_one_call_json():
+            reply, = self._ask(self.one_call)
+            if not reply:
                 return None
-            for day in self.one_call_json.get('daily', []):
-                if datetime.fromtimestamp(day['dt']).date() == date:
-                    high, low, weather, sunrise = day['temp']['max'], day['temp']['min'], day['weather'][0], day['sunrise']
-                    break
-            else:
-                return None
-        else:
-            if not self.set_local_weather_json() or not self.set_local_weather_forecast_json():
-                return None
-            hours = [h for h in self.local_weather_forecast_json['list'] if datetime.fromtimestamp(h['dt']).date() == date]
-            if not hours:
-                return None
-            high, low = max(h['main']['temp_max'] for h in hours), min(h['main']['temp_min'] for h in hours)
-            # the conditions nearest to midday stand for the whole day
-            weather = min(hours, key=lambda h: abs(datetime.fromtimestamp(h['dt']).hour - 13))['weather'][0]
-            sunrise = self.local_weather_json['sys']['sunrise']  # today's, which is within a minute or two
+            hours = reply["hourly"]
+            first = 0 if datetime.fromtimestamp(hours[0]["dt"]).hour == datetime.now().hour else 2
+            return {self._hour(hour["dt"]): self._temperature_and_icon(hour["feels_like"], hour) for hour in hours[first:first + 8:2]}
+        reply, = self._ask(self.five_days)
+        if not reply:
+            return None
+        return {self._hour(hour["dt"]): self._temperature_and_icon(hour["main"]["feels_like"], hour) for hour in reply["list"][:4]}
+
+    def _hour(self, timestamp: int) -> str:
+        hour = datetime.fromtimestamp(timestamp)
+        return hour.strftime("%H") if self.ds.twenty_four_hour_clock else hour.strftime("%I%p").lstrip("0")
+
+    @staticmethod
+    def _temperature_and_icon(temperature: float, hour: Dict[str, Any]) -> Dict[str, Union[int, str]]:
+        return {"temp": round(temperature), "desc_icon_id": hour["weather"][0]["icon"]}
+
+    def get_forecast(self, day: date) -> Optional[Forecast]:
+        """A day's high, low and conditions for the night screen, or None if there's no forecast for it."""
+        if not self.locate():
+            return None
+        found = self._one_call_day(day) if self.ds.use_one_call_api else self._five_days_day(day)
+        if not found:
+            return None
+        high, low, weather, sunrise = found
         sunrise = datetime.fromtimestamp(sunrise)
-        return Forecast(day="Today" if date == datetime.now().date() else "Tomorrow", high=round(high), low=round(low), icon=weather['icon'][:2], description=weather['description'].capitalize(),
-                     sunrise=sunrise.strftime("%-H:%M") if self.ds.twenty_four_hour_clock else sunrise.strftime("%-I:%M%p").lower())
+        return Forecast(
+            day="Today" if day == date.today() else "Tomorrow",
+            high=round(high), low=round(low),
+            icon=weather["icon"][:2], description=weather["description"].capitalize(),
+            sunrise=sunrise.strftime("%-H:%M") if self.ds.twenty_four_hour_clock else sunrise.strftime("%-I:%M%p").lower())
 
-    def get_four_hour_forecast(self) -> FourHourForecast:
-        """
-        Get the four hour forecast from OpenWeather API
-        Returns:
-            four_day_forecast: Dictionary of four hour forecast
-        """
-        four_day_forecast = {}
+    def _one_call_day(self, day: date) -> Optional[tuple]:
+        reply, = self._ask(self.one_call)
+        for forecast in (reply or {}).get("daily", []):
+            if date.fromtimestamp(forecast["dt"]) == day:
+                return forecast["temp"]["max"], forecast["temp"]["min"], forecast["weather"][0], forecast["sunrise"]
+        return None
 
-        if self.ds.use_one_call_api:
-            if not self.set_one_call_json():
-                if not self.one_call_json:
-                    return None
-                
-            # get the next 4 hours of forecast excluding the current hour
-            local_dt_object = datetime.now().astimezone()
-            current_hour = int(local_dt_object.strftime('%H')) if self.ds.twenty_four_hour_clock else int(local_dt_object.strftime('%I'))
-
-            # Get the hour of the first forecast
-            forecast_hour = datetime.fromtimestamp(self.one_call_json["hourly"][0]['dt']).hour
-            if not self.ds.twenty_four_hour_clock and forecast_hour > 12:
-                forecast_hour -= 12
-
-            # If the current hour doesn't match the forecast hour, shift the range by one
-            start, end = (0, 7) if current_hour == forecast_hour else (1, 9)
-
-            forecasts = [self.one_call_json["hourly"][i] for i in range(start, end) if i % 2 == 0]
-            
-            for forecast in forecasts:
-                timestamp = forecast['dt']
-                dt_object = datetime.fromtimestamp(timestamp)
-
-                # Convert and format to local timezone
-                local_dt_object = dt_object.astimezone()
-                formatted_time = local_dt_object.strftime('%H') if self.ds.twenty_four_hour_clock else local_dt_object.strftime('%I%p').lstrip('0')
-                
-                four_day_forecast[formatted_time] = {"temp":round(forecast['feels_like']), "desc_icon_id":forecast['weather'][0]['icon']}
-            return four_day_forecast
-
-        # if we chose not to use (paid+free) one call api
-        if not self.set_local_weather_forecast_json():
-            if not self.local_weather_forecast_json:
-                return None
-        forecasts = self.local_weather_forecast_json['list'][:4]
-        
-        for l in forecasts:
-            l_datetime = datetime.fromtimestamp(l['dt'])
-            hour_forecast = l_datetime.strftime('%H') if self.ds.twenty_four_hour_clock else l_datetime.strftime('%I%p').lstrip('0')
-            four_day_forecast[hour_forecast] = {"temp":round(l['main']['feels_like']), "desc_icon_id":l['weather'][0]['icon']}
-        return four_day_forecast
+    def _five_days_day(self, day: date) -> Optional[tuple]:
+        now, forecast = self._ask(self.now, self.five_days)
+        if not now or not forecast:
+            return None
+        hours = [hour for hour in forecast["list"] if date.fromtimestamp(hour["dt"]) == day]
+        if not hours:
+            return None
+        midday = min(hours, key=lambda hour: abs(datetime.fromtimestamp(hour["dt"]).hour - 13))
+        return (max(hour["main"]["temp_max"] for hour in hours), min(hour["main"]["temp_min"] for hour in hours),
+                midday["weather"][0],  # stands for the whole day
+                now["sys"]["sunrise"])  # today's, which is within a minute or two

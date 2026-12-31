@@ -1,12 +1,11 @@
-import functools
 import json
 import logging
 import os
 import random
 import sys
 import time
-from datetime import datetime, timedelta
-from typing import Any, Dict, Optional, Tuple, Union
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import requests
 from requests.exceptions import ReadTimeout
@@ -14,6 +13,7 @@ import spotipy
 from spotipy.exceptions import SpotifyException
 from spotipy.oauth2 import SpotifyOauthError
 
+from lib.album_art import COVER_SIZE
 from lib.clock_logging import logger
 from lib.display_settings import display_settings
 from lib.json_io import LocalJsonIO
@@ -26,8 +26,8 @@ spotify_logger = logging.getLogger('spotipy.client')
 REFRESH_TOKEN_LIFETIME_DAYS = 180
 
 # Sentinel distinguishing "the API call itself failed" from a legitimate
-# `None` response (e.g. current_user_playing_track() returns None when
-# nothing is currently playing, which is not a failure).
+# `None` response (Spotify answers None when nothing is currently playing,
+# which is not a failure).
 _FETCH_FAILED = object()
 
 # How often to look for a new song, while one is playing and while none is.
@@ -36,81 +36,63 @@ _FETCH_FAILED = object()
 SONG_CHECK_SECONDS = 30
 IDLE_CHECK_SECONDS = 60
 
+LISTENING = " is listening to"
 
-def _retry_with_backoff(
-    exceptions: Tuple[type, ...],
-    attempts: int = 3,
-    base: float = 1.0,
-    cap: float = 16.0,
-):
+
+class Listening(NamedTuple):
+    """What someone is listening to or last heard, as it's shown on the screen."""
+    track_name: str
+    artist_name: str
+    time_passed: str  # " is listening to" or "5 minutes ago"
+    context_type: str  # which icon to show: a playlist, artist, album, collection or show
+    context_name: str
+    image_link: Optional[str]
+    album_name: Optional[str]
+
+
+UNAVAILABLE = Listening("Not Available", "Failed to get Spotify Data", "", "Failed", "Failed", None, "Failed")
+
+NETWORK_ERRORS = (ReadTimeout, requests.exceptions.ConnectionError)
+
+
+def _backoff(retries: int) -> float:
+    """Seconds to wait before trying again: longer each time, and never quite the same."""
+    return min(16.0, 2.0 ** retries) + random.uniform(0, 1)
+
+
+def _ask_patiently(ask: Callable[[], Any], attempts: int = 3) -> Any:
     """
-    Retry decorator with exponential backoff and jitter.
+    Asks Spotify something, trying again after network errors and 5xx replies.
 
-    Backs off on 5xx and re-raises 4xx immediately. That includes 429s, where the
-    wait Spotify asks for can be hours: see SpotifyUser._note_rate_limit.
-    Catches network-level errors listed in `exceptions` (e.g., ReadTimeout, ConnectionError).
+    Re-raises 4xx immediately. That includes 429s, where the wait Spotify asks
+    for can be hours: see SpotifyUser._note_rate_limit.
     """
-    def deco(fn):
-        @functools.wraps(fn)
-        def wrapper(*args, **kwargs):
-            last = None
-            for i in range(attempts):
-                try:
-                    return fn(*args, **kwargs)
-                except SpotifyException as e:
-                    last = e
-                    if 500 <= (e.http_status or 0) < 600:
-                        wait = min(cap, base * (2 ** i)) + random.uniform(0, 1)
-                    else:
-                        raise
-                except exceptions as e:
-                    last = e
-                    wait = min(cap, base * (2 ** i)) + random.uniform(0, 1)
-                if i < attempts - 1:
-                    logger.warning("retrying %s after %.1fs (%s)", fn.__name__, wait, type(last).__name__)
-                    time.sleep(wait)
-            raise last
-        return wrapper
-    return deco
+    for retries in range(attempts):
+        try:
+            return ask()
+        except (SpotifyException, *NETWORK_ERRORS) as e:
+            is_final = isinstance(e, SpotifyException) and not 500 <= (e.http_status or 0) < 600
+            if is_final or retries == attempts - 1:
+                raise
+            wait = _backoff(retries)
+            logger.warning("Retrying Spotify after %.1fs (%s)", wait, type(e).__name__)
+            time.sleep(wait)
 
 
-def get_time_from_timedelta(td: timedelta) -> Tuple[int, int]:
-    """ 
-    Determine time since last played in terms of hours and minutes from timedelta. 
+def describe_age(seconds: float) -> str:
+    """How long ago something was played, as shown next to a user's name."""
+    minutes = max(int(seconds // 60), 0)
+    if minutes < 5:
+        return LISTENING.strip()
+    if minutes < 60:
+        return f"{minutes - minutes % 5} minutes ago"
+    hours = minutes // 60
+    count, unit = (hours, "hour") if hours < 24 else (hours // 24, "day")
+    return f"{count} {unit}{'s' if count > 1 else ''} ago"
 
-    Args:
-        td (timedelta): The timedelta object.
-
-    Returns:
-        Tuple[int, int]: The hours and minutes since last played.
-    """
-    hours = td.days * 24 + td.seconds // 3600
-    minutes = (td.seconds % 3600) // 60
-    return hours, minutes
-
-def get_time_since_played(hours: int, minutes: int) -> str:
-    """ 
-    Get str representation of time since last played.
-
-    Args:
-        hours (int): hours since last played
-        minutes (int): minutes since last played
-
-    Returns:
-        str: "is listening to" or "# ___ ago"
-    """
-    if hours == 0:
-        return "is listening to" if minutes <= 4 else f"{minutes - (minutes % 5)} minutes ago"
-    elif hours < 24:
-        return f"{hours} hour{'s' if hours > 1 else ''} ago"
-    else:
-        days = hours // 24
-        return f"{days} day{'s' if days > 1 else ''} ago"
 
 class SpotifyUser:
-    """ 
-    Class to handle Spotify User Information needed for Clock()
-    """
+    """One person's Spotify login, and what they're listening to."""
     # Shared: Spotify counts all requests from one developer account together
     limited_until: float = 0.0
 
@@ -126,7 +108,6 @@ class SpotifyUser:
         self.meta_path = self.cache + '.meta.json'
         self.name = name
         self.oauth = None
-        self.oauth_token_info = None
         self.token = None
         self.token_expires_at: Optional[float] = None
         self.token_obtained_at: Optional[float] = self._load_token_obtained_at()
@@ -138,7 +119,6 @@ class SpotifyUser:
         self.is_podcast: bool = False  # whether get_spotipy_info last returned one
         self.shows_listening: bool = False  # whether the screen says "is listening to"
         self._last_context: Tuple[Optional[str], str] = (None, "")
-        self.dt = None
         self.ctx_io = LocalJsonIO()
         self._network_ok: bool = True
         self.right_side = (self.single_user and self.ds.album_art_right_side) or not self.single_user and not self.main_user
@@ -147,15 +127,14 @@ class SpotifyUser:
         if connect and not self.update_spotipy_token():
             logger.error("Spotify token init failed for %s — will retry in tick loop", self.name)
 
-    def load_credentials(self):
-        """
-        Load display settings from config/display_settings.json
-        """
+    def load_credentials(self) -> None:
+        whose = 'me' if self.main_user else 'you'
         with open('config/keys.json', 'r', encoding='utf-8') as f:
             credentials = json.load(f)
-            self.spot_client_id = credentials['spot_client_id_me'] if self.main_user else credentials['spot_client_id_you']
-            self.spot_client_secret = credentials['spot_client_secret_me'] if self.main_user else credentials['spot_client_secret_you']
+        self.spot_client_id = credentials[f'spot_client_id_{whose}']
+        self.spot_client_secret = credentials[f'spot_client_secret_{whose}']
 
+    # ---- Logging in --------------------------------------------------------------------------------
     def _new_oauth_manager(self) -> spotipy.oauth2.SpotifyOAuth:
         return spotipy.oauth2.SpotifyOAuth(
             client_id=self.spot_client_id,
@@ -181,7 +160,7 @@ class SpotifyUser:
         try:
             with open(self.meta_path, 'r', encoding='utf-8') as f:
                 return json.load(f).get('refresh_token_obtained_at')
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError):
             return None
 
     def _stamp_token_obtained(self) -> None:
@@ -239,11 +218,8 @@ class SpotifyUser:
             return False
         if not token_info:
             return False
-        self.token = token_info['access_token']
-        self.token_expires_at = token_info.get('expires_at')
         self._stamp_token_obtained()
-        self.needs_reauth = False
-        self.sp = self._new_client()
+        self._use_token(token_info)
         logger.info("%s's Spotify re-authorization complete", self.name)
         return True
 
@@ -254,6 +230,7 @@ class SpotifyUser:
         """
         return spotipy.Spotify(auth_manager=self.oauth, requests_timeout=10, requests_session=requests.Session())
 
+    # ---- Noticing new songs ------------------------------------------------------------------------
     @staticmethod
     def _note_rate_limit(e: SpotifyException) -> None:
         """If Spotify said to slow down, stops all requests for as long as it asked."""
@@ -335,80 +312,88 @@ class SpotifyUser:
             return IDLE_CHECK_SECONDS
         return min(SONG_CHECK_SECONDS, max(self.song_ends_at - time.time(), 0) + 2)
 
-    def update_spotipy_token(self):
+    def update_spotipy_token(self) -> bool:
         """
-        Updates Spotify Token from self.oauth if token_info is stale.
+        Gets a working Spotify client from the saved login, refreshing its
+        access token if that has expired.
 
-        Retries with exponential backoff on transient OAuth/network errors. Returns
-        True if a usable Spotify client is available afterward, False otherwise.
+        Returns:
+            Whether there's a usable client. If not, needs_reauth says whether
+            that takes a new login, or just another try later.
         """
         self.oauth = self._new_oauth_manager()
-
-        self.oauth_token_info = None
-        attempts = 3 if self._network_ok else 1
-        _net_fail = False
-        for attempt in range(attempts):
-            try:
-                self.oauth_token_info = self.oauth.get_cached_token()
-                if not self._network_ok:
-                    logger.info("Network restored for %s (OAuth)", self.name)
-                self._network_ok = True
-                break
-            except requests.exceptions.HTTPError as e:
-                if e.response is not None and 400 <= e.response.status_code < 500:
-                    logger.error("OAuth 4xx — credentials likely invalid: %s", e)
-                    return False
-                wait = min(16.0, 2.0 ** attempt) + random.uniform(0, 1)
-                logger.warning("OAuth HTTPError %s — retrying in %.1fs", e, wait)
-                time.sleep(wait)
-            except (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout, SpotifyOauthError) as e:
-                if isinstance(e, SpotifyOauthError) and getattr(e, 'error', None) == 'invalid_grant':
-                    logger.error(
-                        "%s's Spotify refresh token has expired or been revoked (invalid_grant) — "
-                        "re-authorization required, see README's 'Logging back in to Spotify' section",
-                        self.name,
-                    )
-                    self.needs_reauth = True
-                    return False
-                _net_fail = isinstance(e, (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout))
-                if self._network_ok:
-                    wait = min(16.0, 2.0 ** attempt) + random.uniform(0, 1)
-                    logger.warning("OAuth %s — retrying in %.1fs", type(e).__name__, wait)
-                    time.sleep(wait)
-        else:
-            if _net_fail:
-                if self._network_ok:
-                    logger.warning("Flagging network offline for %s", self.name)
-                self._network_ok = False
-            logger.error("OAuth failed after %d attempt(s) for %s", attempts, self.name)
+        try:
+            token_info = self._get_cached_token()
+        except (requests.exceptions.RequestException, SpotifyOauthError) as e:
+            if getattr(e, 'error', None) == 'invalid_grant':
+                logger.error(
+                    "%s's Spotify refresh token has expired or been revoked (invalid_grant) — "
+                    "re-authorization required, see README's 'Logging back in to Spotify' section",
+                    self.name,
+                )
+                self.needs_reauth = True
+            else:
+                logger.error("OAuth failed for %s: %s", self.name, e)
             return False
 
-        if self.oauth_token_info:
-            self.token = self.oauth_token_info['access_token']
-            self.token_expires_at = self.oauth_token_info.get('expires_at')
-        elif sys.stdin.isatty():
-            auth_url = self.oauth.get_authorize_url()
-            print(auth_url)
-            response = input("Paste the above link into your browser, then paste the redirect url here: ")
-            code = self.oauth.parse_response_code(response)
-            if code:
-                print("Found Spotify auth code in Request URL! Trying to get valid access token...")
-                token_info = self.oauth.get_access_token(code)
-                self.token = token_info['access_token']
-                self.token_expires_at = token_info.get('expires_at')
-                self._stamp_token_obtained()
-        else:
+        if not token_info and sys.stdin.isatty():
+            token_info = self._log_in_from_terminal()
+        if not token_info:
             logger.error("%s has no saved Spotify login, so one is needed", self.name)
             self.needs_reauth = True
             return False
 
-        if not self.token:
-            return False
-
-        self.needs_reauth = False
-        self.sp = self._new_client()
+        self._use_token(token_info)
         logger.info("%s's Spotify access_token granted", self.name)
         return True
+
+    def _use_token(self, token_info: Dict[str, Any]) -> None:
+        self.token = token_info['access_token']
+        self.token_expires_at = token_info.get('expires_at')
+        self.needs_reauth = False
+        self.sp = self._new_client()
+
+    def _get_cached_token(self) -> Optional[Dict[str, Any]]:
+        """The saved token, refreshed if needed. Tries a few times, unless the network was already down."""
+        attempts = 3 if self._network_ok else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                token_info = self.oauth.get_cached_token()
+                self._note_network(True)
+                return token_info
+            except (requests.exceptions.RequestException, SpotifyOauthError) as e:
+                if self._is_refused(e):
+                    raise
+                if attempt == attempts:
+                    if isinstance(e, NETWORK_ERRORS):
+                        self._note_network(False)
+                    raise
+                wait = _backoff(attempt - 1)
+                logger.warning("OAuth %s — retrying in %.1fs", type(e).__name__, wait)
+                time.sleep(wait)
+        return None
+
+    @staticmethod
+    def _is_refused(e: Exception) -> bool:
+        """Whether Spotify turned the login itself down, so that trying again can't help."""
+        response = getattr(e, 'response', None)
+        return getattr(e, 'error', None) == 'invalid_grant' or response is not None and 400 <= response.status_code < 500
+
+    def _note_network(self, is_up: bool) -> None:
+        if is_up != self._network_ok:
+            logger.warning("Network %s for %s", "restored" if is_up else "offline", self.name)
+        self._network_ok = is_up
+
+    def _log_in_from_terminal(self) -> Optional[Dict[str, Any]]:
+        print(self.oauth.get_authorize_url())
+        response = input("Paste the above link into your browser, then paste the redirect url here: ")
+        code = self.oauth.parse_response_code(response)
+        if not code:
+            return None
+        print("Found Spotify auth code in Request URL! Trying to get valid access token...")
+        token_info = self.oauth.get_access_token(code)
+        self._stamp_token_obtained()
+        return token_info
 
     def _ensure_fresh_token(self) -> None:
         """
@@ -424,390 +409,187 @@ class SpotifyUser:
             return
         self.update_spotipy_token()
 
-    def get_spotipy_info(self) -> Tuple[str, str, str, str, str, Optional[str], str]:
-        """
-        What the screen should show. See _get_spotipy_info.
-        """
-        info = self._get_spotipy_info()
-        self.shows_listening = "is listening to" in info[2]
-        return info
+    # ---- What to show ----------------------------------------------------------------------------
+    def get_spotipy_info(self) -> Listening:
+        """What the user is listening to, or else what they last heard."""
+        listening = self._find_listening()
+        self.shows_listening = LISTENING.strip() in listening.time_passed
+        return listening
 
-    def _get_spotipy_info(self) -> Tuple[str, str, str, str, str, Optional[str], str]:
-        """ 
-        Return Spotify Listening Information from Spotify AUTH Token.
-
-        Returns:
-            Tuple[str, str, str, str, str, Optional[str], str]: 
-                track_name: track name to be displayed
-                artist_name: artist name to be displayed
-                time_passed: used to calculate time since played, or if currently playing
-                context_type: used to determine context icon -> pulled from get_context_from_json()
-                context_name: context name to be displayed -> pulled from get_context_from_json()
-                track_image_link: link to the track image
-                album_name: name of the album
-        """
+    def _find_listening(self) -> Listening:
         if not self.sp and not self.needs_reauth:
             # Startup couldn't get a token, e.g. booted before Wi-Fi was up
             self.update_spotipy_token()
         if not self.sp:
             logger.error("%s's SpotipyObject Never Created", self.name)
-            return "Not Available", "Failed to get Spotify Data", "", "Failed", "Failed", None, "Failed"
-        self.dt = datetime.now()
-        recent = self.get_recent_track()
-        if recent is _FETCH_FAILED:
-            old_context = self.ctx_io.read_json_ctx(self.right_side)
-            return self.get_stored_json_info(old_context)
-        self._note_playing(recent)
+            return UNAVAILABLE
+        playing = self._request(self._ask_whats_playing)
+        if playing is _FETCH_FAILED:
+            return self._stored_listening()
+        self._note_playing(playing)
+        if playing and playing['item']:
+            return self.get_currently_playing_info(playing)
+        return self._recently_played()
 
-        if recent and recent['item']:
-            return self.get_currently_playing_info(recent)
-        else:
-            # Nothing currently playing — fall back to play history rather
-            # than stale stored context.
-            return self.get_recently_played_info()
-
-    @_retry_with_backoff((ReadTimeout, requests.exceptions.ConnectionError))
-    def _fetch_current_user_playing_track(self) -> Optional[Dict[str, Any]]:
-        return self._ask_whats_playing()
-
-    def get_recent_track(self) -> Optional[Dict[str, Any]]:
+    def _request(self, ask: Callable[[], Optional[Dict[str, Any]]]) -> Any:
         """
-        Tries to get the currently playing track for the user.
+        Asks Spotify something, and returns its answer, or _FETCH_FAILED.
 
-        Proactively refreshes the token if it's near expiry. On 401, refreshes once and
-        retries. Network errors and transient 5xx are handled by the retry decorator.
-
-        Returns None if nothing is currently playing (a legitimate Spotify API
-        response) — caller falls back to recently-played history. Returns the
-        _FETCH_FAILED sentinel if the API call itself could not be completed —
-        caller falls back to stale stored context instead.
+        Refreshes the access token when it's about to expire, and once more if
+        Spotify says it has. Retries other trouble, unless the network was
+        already down: then a single try is enough to notice that it's back.
         """
-        if not self.sp:
-            return _FETCH_FAILED
         self._ensure_fresh_token()
         if self.needs_reauth or self.is_rate_limited():
             return _FETCH_FAILED
+        attempts = 3 if self._network_ok else 1
         spotify_logger.disabled = True
         try:
-            if not self._network_ok:
-                # Single probe — no retries — when we know the network is down.
-                result = self._ask_whats_playing()
-                self._network_ok = True
-                logger.info("Network restored for %s", self.name)
-                return result
-            result = self._fetch_current_user_playing_track()
-            self._network_ok = True
-            return result
+            try:
+                answer = _ask_patiently(ask, attempts)
+            except SpotifyException as e:
+                if e.http_status != 401:
+                    raise
+                self.update_spotipy_token()
+                answer = _ask_patiently(ask, attempts)
+            self._note_network(True)
+            return answer
         except SpotifyException as e:
             self._note_rate_limit(e)
-            if e.http_status == 401:
-                self.update_spotipy_token()
-                try:
-                    return self._fetch_current_user_playing_track()
-                except Exception as inner:
-                    logger.error("Retry after 401 failed for %s: %s", self.name, inner)
-                    return _FETCH_FAILED
             logger.error("SpotifyException for %s: %s", self.name, e)
-            return _FETCH_FAILED
-        except (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout) as e:
-            logger.error("Failed to get current track for %s: %s", self.name, e)
-            if self._network_ok:
-                logger.warning("Flagging network offline for %s", self.name)
-                self._network_ok = False
-            return _FETCH_FAILED
+        except NETWORK_ERRORS as e:
+            logger.error("Failed to reach Spotify for %s: %s", self.name, e)
+            self._note_network(False)
         except Exception as e:
-            logger.error("Failed to get current track for %s: %s", self.name, e)
-            return _FETCH_FAILED
+            logger.error("Failed to ask Spotify for %s: %s", self.name, e)
         finally:
             spotify_logger.disabled = False
+        return _FETCH_FAILED
 
-    def get_currently_playing_info(self, recent: Dict[str, Any]) -> Tuple[str, str, str, str, str, Optional[str], str]:
-        """
-        Extracts the currently playing information from the given recent track data.
-
-        Args:
-            recent (Dict[str, Any]): The recent track data.
-
-        Returns:
-            Tuple[str, str, str, str, str, Optional[str], str]: 
-                track_name: track name to be displayed
-                artist_name: artist name to be displayed
-                time_passed: used to calculate time since played, or if currently playing
-                context_type: used to determine context icon
-                context_name: context name to be displayed
-                track_image_link: link to the track image
-                album_name: name of the album
-        """
-        self.is_podcast = recent['item'].get('type') == 'episode'
-        context_type, context_name = self.get_context_from_json(recent)
-        time_passed = " is listening to"
-        track_name, timestamp = recent['item']['name'], recent["timestamp"]
+    def get_currently_playing_info(self, playing: Dict[str, Any]) -> Listening:
+        item, timestamp = playing['item'], playing['timestamp']
+        self.is_podcast = item.get('type') == 'episode'
         if self.is_podcast:
-            artist_name = (recent['item'].get('show') or {}).get('name') or ""
+            artist_name = (item.get('show') or {}).get('name') or ""
             # Spotify's history has no podcasts, so what's saved here is all there is
             # once this ends. Its timestamp is when the episode was started or paused.
-            if recent.get('is_playing', True):
+            if playing.get('is_playing', True):
                 timestamp = int(time.time() * 1000)
         else:
-            artist_name = ', '.join(artist['name'] for artist in recent['item']['artists'])
-        track_image_link, album_name = self.get_track_image_and_album(recent)
-        current_info = self.create_current_info(timestamp, context_type, context_name, time_passed, track_name, artist_name, track_image_link, album_name)
-        self.ctx_io.write_json_ctx(current_info, self.right_side)
-        logger.info("%s: %s, %s by %s playing from from %s %s", self.name, time_passed, track_name, artist_name, context_name, context_type)
-        return track_name, artist_name, time_passed, context_type, context_name, track_image_link, album_name
+            artist_name = self._artist_names(item)
+        return self._remember(self._describe(item, artist_name, LISTENING, playing), timestamp)
 
-    def get_track_image_and_album(self, recent: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
-        """
-        Extracts the track image URL and album name from the given recent track data.
+    def _recently_played(self) -> Listening:
+        """The last song in Spotify's history, or what's stored if that's newer or all there is."""
+        recent = self._request(lambda: self.sp.current_user_recently_played(1))
+        if recent is _FETCH_FAILED or not recent:
+            return self._stored_listening()
+        played_until = (recent.get('cursors') or {}).get('after')
+        if played_until is None:
+            logger.info("No 'cursors.after' for %s — using stored context", self.name)
+            return self._stored_listening()
+        stored = self.ctx_io.read_json_ctx(self.right_side)
+        if stored and stored.get('unix_timestamp', 0) > int(played_until):
+            return self._stored_listening()
+        return self.get_track_info_from_recent(recent, int(played_until))
 
-        Args:
-            recent (Dict[str, Any]): The recent track data.
+    def get_track_info_from_recent(self, recent: Dict[str, Any], unix_timestamp: int) -> Listening:
+        plays = recent.get('items') or []
+        if not plays:
+            logger.info("No recently played items for %s — using stored context", self.name)
+            return self._stored_listening()
+        self.is_podcast = False
+        play = plays[0]
+        played_at = datetime.strptime(play['played_at'], '%Y-%m-%dT%H:%M:%S.%fZ').replace(tzinfo=timezone.utc)
+        age = describe_age(time.time() - played_at.timestamp())
+        return self._remember(self._describe(play['track'], self._artist_names(play['track']), age, play), unix_timestamp)
 
-        Returns:
-            Tuple[Optional[str], Optional[str]]: 
-                track_image_link: link to the track image, or None if not a single user
-                album_name: name of the album, or None if not a single user
-        """
-        if self.single_user:
-            return self._get_album_art_and_name(recent['item'])
-        return None, None
+    def _describe(self, item: Dict[str, Any], artist_name: str, time_passed: str, played: Dict[str, Any]) -> Listening:
+        """item is a song or episode, and played is the reply it came in, which says what it was played from."""
+        context_type, context_name = self.get_context_from_json(played)
+        # Two users share the screen with no room for art
+        image_link, album_name = self._get_album_art_and_name(item) if self.single_user else (None, None)
+        return Listening(item['name'], artist_name, time_passed, context_type, context_name, image_link, album_name)
 
     @staticmethod
-    def _get_album_art_and_name(track: Dict[str, Any]) -> Tuple[Optional[str], str]:
+    def _artist_names(track: Dict[str, Any]) -> str:
+        return ', '.join(artist['name'] for artist in track['artists'])
+
+    @staticmethod
+    def _get_album_art_and_name(item: Dict[str, Any]) -> Tuple[Optional[str], str]:
         """
         Returns a track's cover link and album name. Local files have no cover,
         and no album name either when the file isn't tagged with one. For a
         podcast episode, its show stands in for the album.
         """
-        if track.get('type') == 'episode':
-            show = track.get('show') or {}
-            images = track.get('images') or show.get('images') or []
-            return images[0]['url'] if images else None, show.get('name') or ""
-        album = track.get('album') or {}
-        images = album.get('images') or []
-        return images[0]['url'] if images else None, album.get('name') or ""
+        if item.get('type') == 'episode':
+            album = item.get('show') or {}
+            images = item.get('images') or album.get('images') or []
+        else:
+            album = item.get('album') or {}
+            images = album.get('images') or []
+        return SpotifyUser._smallest_that_fills_the_screen(images), album.get('name') or ""
 
-    def create_current_info(self, unix_timestamp: int, context_type: str, context_name: str, time_passed: str, track_name: str, artist_name: str, track_image_link: Optional[str], album_name: Optional[str]) -> Dict[str, Union[int, str, Optional[str]]]:
-        """
-        Creates a dictionary with the currently playing information.
-
-        Args:
-            unix_timestamp (int): The timestamp of the track.
-            context_type (str): The type of the context.
-            context_name (str): The name of the context.
-            time_passed (str): The time passed since the track started playing.
-            track_name (str): The name of the track.
-            artist_name (str): The name of the artist.
-            track_image_link (Optional[str]): The link to the track image.
-            album_name (Optional[str]): The name of the album.
-
-        Returns:
-            Dict[str, Union[int, str, Optional[str]]]: A dictionary with the currently playing information.
-        """
-        return {
-            "unix_timestamp": unix_timestamp,
-            "podcast": self.is_podcast,
-            "context_type": context_type, 
-            "context_name": context_name, 
-            "time_passed": time_passed, 
-            "track_name": track_name, 
-            "artist_name": artist_name, 
-            "track_image_link": track_image_link, 
-            "album_name": album_name
-        }
-
-    def get_recently_played_info(self) -> Tuple[str, str, str, str, str, Optional[str], str]:
-        """
-        Gets the recently played track information for the user.
-        If the track is not found or the stored timestamp is newer, it returns the stored information.
-        Otherwise, it returns the track information from the recent track data.
-
-        Returns:
-            Tuple[str, str, str, str, str, Optional[str], str]: The recently played track
-                information, or the stale stored context if the API call failed.
-        """
-        recent = self.get_recently_played_track()
-        if recent is None:
-            return self.get_stored_json_info(self.ctx_io.read_json_ctx(self.right_side))
-
-        cursors = recent.get('cursors') or {}
-        after = cursors.get('after')
-        if after is None:
-            logger.info("No 'cursors.after' for %s — using stored context", self.name)
-            return self.get_stored_json_info(self.ctx_io.read_json_ctx(self.right_side))
-        unix_timestamp = int(after)
-        old_context = self.ctx_io.read_json_ctx(self.right_side)
-
-        if old_context and 'unix_timestamp' in old_context and old_context['unix_timestamp'] > unix_timestamp:
-            return self.get_stored_json_info(old_context)
-
-        return self.get_track_info_from_recent(recent, unix_timestamp)
-
-    @_retry_with_backoff((ReadTimeout, requests.exceptions.ConnectionError))
-    def _fetch_recently_played(self) -> Optional[Dict[str, Any]]:
-        return self.sp.current_user_recently_played(1)
-
-    def get_recently_played_track(self) -> Optional[Dict[str, Any]]:
-        """
-        Tries to get the most recently played track for the user.
-
-        On any 401, refreshes the token once and retries. Network errors and 5xx are
-        absorbed by the retry decorator. Returns None on unrecoverable failure so the
-        caller can fall back to stored context instead of crashing the loop.
-        """
-        if not self.sp or self.is_rate_limited():
+    @staticmethod
+    def _smallest_that_fills_the_screen(images: List[Dict[str, Any]]) -> Optional[str]:
+        if not images:
             return None
-        self._ensure_fresh_token()
+        large_enough = [image for image in images if (image.get('width') or 0) >= COVER_SIZE]
+        return min(large_enough, key=lambda image: image['width'], default=images[0])['url']
+
+    def get_context_from_json(self, played: Dict[str, Any]) -> Tuple[str, str]:
+        """The type and name of what a song was played from."""
+        item = played.get('item') or played.get('track') or {}
+        context = played.get('context')
+        if item.get('type') == 'episode' and (not context or context['type'] == 'show'):
+            return "show", (item.get('show') or {}).get('name') or ""
+        if not context:
+            album = item.get('album') or {}
+            if not album.get('uri'):  # local files aren't in Spotify's catalog, so there's nothing to look up
+                return "album", album.get('name') or ""
+            context = {'type': "album", 'uri': album['uri']}
+        if context['type'] == 'collection':
+            return "collection", "Liked Songs"
+        return context['type'], self._look_up_context_name(context['type'], context['uri'])
+
+    def _look_up_context_name(self, context_type: str, uri: str) -> str:
+        """The name of a playlist, album or artist, or "" if Spotify won't say."""
+        if self._last_context[0] == uri:  # the same playlist, song after song
+            return self._last_context[1]
+        look_up = {'playlist': self.sp.playlist, 'album': self.sp.album, 'artist': self.sp.artist}.get(context_type)
+        if not look_up or self.is_rate_limited():
+            return ""
         spotify_logger.disabled = True
         try:
-            return self._fetch_recently_played()
+            name = look_up(uri)['name']
         except SpotifyException as e:
             self._note_rate_limit(e)
-            if e.http_status == 401:
-                self.update_spotipy_token()
-                try:
-                    return self._fetch_recently_played()
-                except Exception as inner:
-                    logger.error("Retry after 401 failed for %s: %s", self.name, inner)
-                    return None
-            logger.error("SpotifyException for %s: %s", self.name, e)
-            return None
-        except Exception as e:
-            logger.error("Failed to get recently played for %s: %s", self.name, e)
-            return None
+            if context_type != 'playlist' or not 400 <= (e.http_status or 0) < 500 or e.http_status == 429:
+                return ""
+            name = "DJ"  # the one playlist Spotify won't describe
+        except NETWORK_ERRORS as e:
+            logger.warning("Context fetch for %s timed out: %s", context_type, type(e).__name__)
+            return ""
         finally:
             spotify_logger.disabled = False
+        self._last_context = (uri, name)
+        return name
 
-    def get_track_info_from_recent(self, recent: Dict[str, Any], unix_timestamp: int) -> Tuple[str, str, str, str, str, str, str]:
-        """
-        Extracts the track information from the given recent track data.
+    # ---- What was shown last, for when Spotify can't say -------------------------------------------
+    def _remember(self, listening: Listening, unix_timestamp: int) -> Listening:
+        stored = listening._asdict()
+        stored['track_image_link'] = stored.pop('image_link')
+        self.ctx_io.write_json_ctx({**stored, 'unix_timestamp': unix_timestamp, 'podcast': self.is_podcast}, self.right_side)
+        logger.info("%s: %s, %s by %s playing from %s %s", self.name, listening.time_passed, listening.track_name,
+                    listening.artist_name, listening.context_name, listening.context_type)
+        return listening
 
-        Args:
-            recent (Dict[str, Any]): The recent track data.
-            unix_timestamp (int): The timestamp of the track.
-
-        Returns:
-            Tuple[str, str, str, str, str, str, str]: 
-                track_name: track name to be displayed
-                artist_name: artist name to be displayed
-                time_passed: used to calculate time since played, or if currently playing
-                context_type: used to determine context icon
-                context_name: context name to be displayed
-                track_image_link: link to the track image
-                album_name: name of the album
-        """
-        tracks = recent.get("items") or []
-        if not tracks:
-            logger.info("No recently played items for %s — using stored context", self.name)
-            return self.get_stored_json_info(self.ctx_io.read_json_ctx(self.right_side))
-        self.is_podcast = False
-        track = tracks[0]
-        track_name, artists = track['track']['name'], track['track']['artists']
-        track_image_link, album_name = self._get_album_art_and_name(track['track'])
-        artist_name = ', '.join(artist['name'] for artist in artists)
-        last_timestamp = track['played_at']
-        timestamp = datetime.strptime(last_timestamp, '%Y-%m-%dT%H:%M:%S.%fZ')
-        hours_passed, minutes_passed = get_time_from_timedelta(self.dt.utcnow() - timestamp)
-        time_passed = get_time_since_played(hours_passed, minutes_passed)
-        context_type, context_name = self.get_context_from_json(track)
-        current_info = self.create_current_info(unix_timestamp, context_type, context_name, time_passed, track_name, artist_name, track_image_link, album_name)
-        self.ctx_io.write_json_ctx(current_info, self.right_side)
-        logger.info("%s: %s, %s by %s playing from from %s %s", self.name, time_passed, track_name, artist_name, context_name, context_type)
-        return track_name, artist_name, time_passed, context_type, context_name, track_image_link, album_name
-
-    def get_context_from_json(self, track_json: Dict[str, Any]) -> Tuple[str, str]:
-        """
-        Returns Spotify Context info.
-
-        Args:
-            track_json (Dict[str, Any]): The track data to be parsed.
-
-        Returns:
-            Tuple[str, str]: 
-                context_type: Either a playlist, artist, or album.
-                context_name: Context name to be displayed.
-        """
-        context_type, context_name = "", ""
-        context_json = track_json.get('context')
-        item = track_json.get('item') or {}
-        if item.get('type') == 'episode' and (not context_json or context_json['type'] == 'show'):
-            return "show", (item.get('show') or {}).get('name') or ""
-
-        if context_json:
-            context_type = context_json['type']
-            context_uri = context_json['uri']
-        else:
-            context_type = "album"
-            track_info = track_json.get('track') or track_json.get('item')
-            album = track_info.get('album') or {}
-            context_uri = album.get('uri')
-            if not context_uri:  # local files aren't in Spotify's catalog, so there's nothing to look up
-                return context_type, album.get('name') or ""
-
-        context_fetchers = {
-            'playlist': self.sp.playlist,
-            'album': self.sp.album,
-            'artist': self.sp.artist
-        }
-
-        fetcher = context_fetchers.get(context_type)
-
-        if self._last_context[0] == context_uri:  # the same playlist, song after song
-            return context_type, self._last_context[1]
-
-        if fetcher and not self.is_rate_limited():
-            spotify_logger.disabled = True
-            try:
-                context_name = fetcher(context_uri)['name']
-                self._last_context = (context_uri, context_name)
-            except SpotifyException as e:
-                self._note_rate_limit(e)
-                if context_type == 'playlist' and 400 <= (e.http_status or 0) < 500 and e.http_status != 429:
-                    context_name = "DJ"  # the one playlist Spotify won't describe
-                    self._last_context = (context_uri, context_name)
-            except (ReadTimeout, requests.exceptions.ConnectionError) as e:
-                logger.warning("Context fetch for %s timed out: %s", context_type, type(e).__name__)
-            finally:
-                spotify_logger.disabled = False
-        elif context_type == 'collection':
-            context_name = "Liked Songs"
-
-        return context_type, context_name
-
-    def get_stored_json_info(self, context_json: Dict[str, Any]) -> Tuple[str, str, str, str, str, Optional[str], str]:
-        """
-        Retrieves information from a stored JSON context.
-
-        Args:
-            context_json (Dict[str, Any]): The JSON context containing the stored information.
-
-        Returns:
-            Tuple[str, str, str, str, str, Optional[str], str]: 
-                track_name: The name of the track.
-                artist_name: The name of the artist.
-                time_passed: The time passed since the track was played.
-                context_type: The type of context.
-                context_name: The name of the context.
-                track_image_link: The link to the track's image.
-                album_name: The name of the album.
-        """
+    def _stored_listening(self) -> Listening:
         logger.info("Using stored context for %s", self.name)
-        if not context_json:
-            return "Not Available", "Failed to get Spotify Data", "", "Failed", "Failed", None, "Failed"
-
-        self.is_podcast = context_json.get('podcast', False)
-        track_name = context_json['track_name']
-        artist_name = context_json['artist_name']
-        context_type = context_json['context_type']
-        context_name = context_json['context_name']
-        track_image_link = context_json['track_image_link']
-        album_name = context_json['album_name']
-
-        dt_object = datetime.utcfromtimestamp(context_json['unix_timestamp'] / 1000)
-        dt_object_str = dt_object.strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
-        timestamp = datetime.strptime(dt_object_str, '%Y-%m-%dT%H:%M:%S.%fZ')
-
-        hours_passed, minutes_passed = get_time_from_timedelta(self.dt.utcnow() - timestamp)
-        time_passed = get_time_since_played(hours_passed, minutes_passed)
-
-        return track_name, artist_name, time_passed, context_type, context_name, track_image_link, album_name
+        stored = self.ctx_io.read_json_ctx(self.right_side)
+        if not stored:
+            return UNAVAILABLE
+        self.is_podcast = stored.get('podcast', False)
+        return Listening(
+            stored['track_name'], stored['artist_name'], describe_age(time.time() - stored['unix_timestamp'] / 1000),
+            stored['context_type'], stored['context_name'], stored['track_image_link'], stored['album_name'])

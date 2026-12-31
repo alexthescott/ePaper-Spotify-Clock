@@ -1,9 +1,14 @@
+import io
 import unicodedata
+from unittest.mock import MagicMock
 
 import pytest
+import requests
 from PIL import Image, ImageFont
 
+from lib.album_art import AlbumArt
 from lib.draw import Draw
+from lib.text_layout import pixel_font, text_width, wrap_text
 
 FONT = "ePaperFonts/Nintendo-DS-BIOS.ttf"
 COLUMN_WIDTH = 194
@@ -11,10 +16,10 @@ COLUMN_WIDTH = 194
 
 @pytest.fixture
 def draw():
-    return Draw(local_run=True)
+    return Draw()
 
 
-@pytest.mark.parametrize("size", [0, 1])
+@pytest.mark.parametrize("size", [16, 32])
 @pytest.mark.parametrize("text", [
     "Supercalifragilisticexpialidocious (Remastered Version)",
     "Don't Stop Me Now",
@@ -24,14 +29,15 @@ def draw():
     "夜に駆ける夜に駆ける夜に駆ける夜に駆ける",
     "작은 것들을 위한 시",
 ])
-def test_wrapped_lines_fit_and_keep_the_text(draw, text, size):
-    lines = draw.wrap_text(text, size)
-    assert all(draw.get_text_width(line, size) <= COLUMN_WIDTH for line in lines)
+def test_wrapped_lines_fit_and_keep_the_text(text, size):
+    font = pixel_font("DS", size)
+    lines = wrap_text(font, text)
+    assert all(text_width(font, line) <= COLUMN_WIDTH for line in lines)
     assert "".join(lines).replace("-", "").replace(" ", "") == text.replace("-", "").replace(" ", "")
 
 
-def test_japanese_wraps_without_hyphens(draw):
-    lines = draw.wrap_text("夜に駆ける" * 4, 1)
+def test_japanese_wraps_without_hyphens():
+    lines = wrap_text(pixel_font("DS", 32), "夜に駆ける" * 4)
     assert len(lines) > 1
     assert not any("-" in line for line in lines)
 
@@ -57,28 +63,38 @@ def test_letters_stay_on_whole_pixels(draw):
 
 
 def test_separate_accents_are_combined(draw):
-    composed, decomposed = Draw(True), Draw(True)
+    composed, decomposed = Draw(), Draw()
     composed.draw_track_text("Dvořák", 5, 26)
     decomposed.draw_track_text(unicodedata.normalize("NFD", "Dvořák"), 5, 26)
     assert composed.image_obj.tobytes() == decomposed.image_obj.tobytes()
 
 
-def save_art(shade):
-    Image.new("L", (199, 199), shade).save("cache/album_art/AlbumImage_resize.PNG")
-    Image.new("L", (46, 46), shade).save("cache/album_art/AlbumImage_thumbnail.PNG")
+def test_a_cover_is_ready_in_both_sizes_and_only_the_display_s_shades(monkeypatch):
+    fade = io.BytesIO()
+    Image.linear_gradient("L").resize((640, 640)).convert("RGB").save(fade, "JPEG")
+    links = []
+    monkeypatch.setattr(requests, "get", lambda link, timeout: links.append(link) or MagicMock(content=fade.getvalue()))
+    art = AlbumArt(four_grays=True)
+    cover = art.show("https://i/1")
+    assert (cover.full.size, cover.thumbnail.size) == ((199, 199), (46, 46))
+    for image in (cover.full, cover.thumbnail):
+        assert set(image.tobytes()) == {0x00, 0x80, 0xC0, 0xFF}
+    assert art.show("https://i/1") is cover and links == ["https://i/1"]
 
 
-def test_art_fetched_in_weather_mode_is_not_stale_afterwards():
-    save_art(255)
-    Draw(True).draw_album_image(False)
+@pytest.mark.parametrize("reply", [requests.exceptions.ConnectionError(), MagicMock(content=b"not an image")])
+def test_a_failed_download_shows_na_and_is_tried_again(monkeypatch, reply):
+    tries = []
 
-    save_art(0)
-    draw = Draw(True)
-    draw.set_weather_mode(True)
-    draw.draw_album_image(False)
-    draw.set_weather_mode(False)
-    draw.draw_album_image(False, convert_image=False)
-    assert draw.image_obj.convert("L").getpixel((50, 50)) == 0
+    def get(link, timeout):
+        tries.append(link)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+    monkeypatch.setattr(requests, "get", get)
+    art = AlbumArt(four_grays=True)
+    assert art.show("https://i/1") is art.show("https://i/1") is art.not_available()
+    assert len(tries) == 2
 
 
 @pytest.mark.parametrize("mode", ["L", "1"])

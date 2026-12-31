@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lib.clock import Clock
-from lib.spotify_user import SpotifyUser
+from lib.weather import is_dark_out
 
 
 class Stop(BaseException):
@@ -187,7 +187,6 @@ def test_login_code_stays_up_until_two(evening):
 
 
 def test_dark_mode_lasts_until_six(monkeypatch):
-    clock = Clock()
     for hour, dark in ((21, True), (23, True), (3, True), (5, True), (6, False), (12, False)):
-        monkeypatch.setattr("lib.misc.dt", SimpleNamespace(now=lambda: datetime(2026, 12, 31, hour, 30)))
-        assert clock.misc.has_sun_set((17, 0), True) is dark
+        monkeypatch.setattr("lib.weather.datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 31, hour, 30)))
+        assert is_dark_out((17, 0)) is dark

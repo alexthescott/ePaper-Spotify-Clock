@@ -53,7 +53,7 @@ class DisplaySettings:
         self.use_epd_lib_V2 = main_settings["use_epd_libV2"]
 
         # The V2 display changes the time every minute between full refreshes,
-        # see lib/partial_update.py. V1 only does full refreshes.
+        # see lib/panel.py. V1 only does full refreshes.
         self.partial_update = self.use_epd_lib_V2
 
         if self.sunset_flip and self.always_dark_mode:

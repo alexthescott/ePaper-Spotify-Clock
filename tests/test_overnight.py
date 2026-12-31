@@ -1,4 +1,5 @@
 """What the night screen looks like. When it shows is in test_night_mode.py."""
+import math
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -7,7 +8,7 @@ from PIL import ImageChops, ImageFilter
 
 from lib.draw import Draw
 from lib.overnight import Forecast, draw_night_time, draw_overnight, moon_name, moon_phase, render_moon
-from lib.stars import CATALOG, altitude_azimuth, visible_stars
+from lib.stars import CATALOG, direction, make_star, sidereal_time, visible_stars
 from lib.weather import Weather
 
 TODAY = Forecast(day="Today", high=63, low=54, icon="10", description="Moderate rain", sunrise="6:50am")
@@ -62,32 +63,41 @@ def test_forecast_is_for_the_day_asked_for(monkeypatch, one_call, day, expected)
     stamp = lambda day, hour: int((now + timedelta(days=day)).replace(hour=hour).timestamp())
     rain, sun = [{"icon": "10d", "description": "moderate rain"}], [{"icon": "01d", "description": "clear sky"}]
     weather = Weather()
-    weather.ds = SimpleNamespace(use_one_call_api=one_call, twenty_four_hour_clock=False)
-    for name in ("locate", "set_one_call_json", "set_local_weather_json", "set_local_weather_forecast_json"):
-        monkeypatch.setattr(weather, name, lambda: True)
-    weather.one_call_json = {"daily": [
+    weather.ds = SimpleNamespace(use_one_call_api=one_call, metric_units=False, twenty_four_hour_clock=False)
+    weather.locate = lambda: True
+    replies = {
+        weather.one_call: {"daily": [
         {"dt": stamp(-1, 12), "sunrise": stamp(-1, 6), "temp": {"max": 90, "min": 80}, "weather": sun},
         {"dt": stamp(0, 12), "sunrise": stamp(0, 6), "temp": {"max": 62.7, "min": 54.4}, "weather": rain},
-        {"dt": stamp(1, 12), "sunrise": stamp(1, 6), "temp": {"max": 90, "min": 20}, "weather": sun}]}
-    weather.local_weather_json = {"sys": {"sunrise": stamp(0, 6)}}
-    weather.local_weather_forecast_json = {"list": [
+        {"dt": stamp(1, 12), "sunrise": stamp(1, 6), "temp": {"max": 90, "min": 20}, "weather": sun}]},
+        weather.now: {"sys": {"sunrise": stamp(0, 6)}},
+        weather.five_days: {"list": [
         {"dt": stamp(0, 4), "main": {"temp_max": 55, "temp_min": 54.4}, "weather": sun},
         {"dt": stamp(0, 13), "main": {"temp_max": 62.7, "temp_min": 60}, "weather": rain},
-        {"dt": stamp(1, 13), "main": {"temp_max": 90, "temp_min": 20}, "weather": sun}]}
+        {"dt": stamp(1, 13), "main": {"temp_max": 90, "temp_min": 20}, "weather": sun}]}}
+    for feed, reply in replies.items():
+        monkeypatch.setattr(feed, "get", lambda query, key, reply=reply: reply)
     assert weather.get_forecast(now.date() + timedelta(days=day)) == expected
 
 
 def star(hr):
     row = next(line for line in CATALOG.read_text().splitlines() if line.startswith(f"{hr},"))
-    return [float(value) for value in row.split(",")[1:3]]
+    return make_star(*map(float, row.split(",")[1:]))
+
+
+def altitude_azimuth(star, latitude, longitude, when):
+    """Degrees above the horizon, and clockwise from north."""
+    latitude = math.radians(latitude)
+    east, north, up = direction(star, sidereal_time(longitude, when), math.sin(latitude), math.cos(latitude))
+    return math.degrees(math.asin(up)), math.degrees(math.atan2(east, north)) % 360
 
 
 def test_stars_are_where_they_should_be():
     # The pole star stands due north, as high as the observer's latitude.
-    altitude, azimuth = altitude_azimuth(*star(424), *SAN_DIEGO, NIGHT)
+    altitude, azimuth = altitude_azimuth(star(424), *SAN_DIEGO, NIGHT)
     assert abs(altitude - SAN_DIEGO[0]) < 1 and min(azimuth, 360 - azimuth) < 1.5
     # Sirius passes due south, at 90 - latitude + declination, near midnight on New Year.
-    track = [altitude_azimuth(*star(2491), *SAN_DIEGO, NIGHT + timedelta(minutes=m)) for m in range(-240, 0)]
+    track = [altitude_azimuth(star(2491), *SAN_DIEGO, NIGHT + timedelta(minutes=m)) for m in range(-240, 0)]
     highest = max(track)
     assert abs(highest[0] - (90 - 32.72 - 16.72)) < 0.1 and abs(highest[1] - 180) < 1
     assert 75 < 240 - track.index(highest) < 135  # crosses between 11:45pm and 12:45am
@@ -101,7 +111,7 @@ def test_sky_depends_on_the_place():
 
 def test_east_is_left_when_facing_south():
     # Regulus is in the southeast at this hour and Sirius in the southwest
-    assert altitude_azimuth(*star(3982), *SAN_DIEGO, NIGHT)[1] < 180 < altitude_azimuth(*star(2491), *SAN_DIEGO, NIGHT)[1]
+    assert altitude_azimuth(star(3982), *SAN_DIEGO, NIGHT)[1] < 180 < altitude_azimuth(star(2491), *SAN_DIEGO, NIGHT)[1]
     sirius = min(visible_stars(*SAN_DIEGO, NIGHT, 400, 224), key=lambda s: s[2])
     assert sirius[0] > 200
 

@@ -25,7 +25,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
-import qrcode
 
 from lib.clock_logging import logger
 from lib.display_settings import display_settings
@@ -182,6 +181,7 @@ def run_reauth(main_user: bool = True, name: str = "Spotify User") -> bool:
     url = server.url()
     print(f"\nLogging in '{name}'. Scan this with a phone on the same network:\n")
     if url:
+        import qrcode  # rarely needed, and slow to load on a Pi Zero
         code = qrcode.QRCode()
         code.add_data(url)
         code.print_ascii(invert=True)

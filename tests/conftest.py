@@ -45,7 +45,7 @@ def offline(monkeypatch):
     monkeypatch.setattr(requests.Session, "request", refuse)
     monkeypatch.setattr("lib.spotify_user.time.sleep", lambda seconds: None)
     shutil.rmtree("cache", ignore_errors=True)
-    os.makedirs("cache/album_art")
+    os.makedirs("cache")
 
 
 @pytest.fixture

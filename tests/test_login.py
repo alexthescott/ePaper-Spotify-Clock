@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 import requests
-from PIL import Image, ImageChops
+from PIL import ImageChops
 
 from lib import spotify_reauth
 from lib.clock import Clock
@@ -77,7 +77,7 @@ def make_clock(monkeypatch, save_token):
         clock.weather = MagicMock()
         clock.weather.get_current_temperature_info.return_value = (64, 71, 55)
         clock.weather.get_four_hour_forecast.return_value = FORECAST
-        clock.misc.has_sun_set = lambda *args: False
+        monkeypatch.setattr("lib.clock.is_dark_out", lambda sunset: False)
         for number, user in ((1, clock.spotify_user_1), (2, clock.spotify_user_2)):
             if user:
                 user.needs_reauth = number in logged_out
@@ -352,7 +352,7 @@ def test_single_user_keeps_the_forecast(make_clock, dark, art_right):
     code_half, weather_half = (LEFT, RIGHT) if art_right else (RIGHT, LEFT)
     assert shows_code(image, code_half)
 
-    expected = Draw(True)
+    expected = Draw()
     expected.draw_detailed_weather_border()
     expected.draw_forecast_title()
     expected.draw_detailed_weather_information(FORECAST)
@@ -387,7 +387,7 @@ def test_other_user_keeps_their_music(make_clock, logged_out, code_half, music_h
 @pytest.mark.parametrize("mode", ["L", "1"])
 @pytest.mark.parametrize("dark", [True, False])
 def test_code_is_dark_on_light(mode, dark):
-    draw = Draw(True)
+    draw = Draw()
     draw.image_mode = mode
     draw.clear_image()
     draw.draw_login_code("Me", LAN_URL, False, dark)
@@ -397,14 +397,14 @@ def test_code_is_dark_on_light(mode, dark):
 
 
 def test_longest_address_does_not_grow_the_code():
-    draw = Draw(True)
+    draw = Draw()
     draw.draw_login_code("Me", "http://192.168.100.100:8080/", False, False)
     assert shows_code(draw.get_image_obj(), LEFT)
 
 
 def test_code_decodes(tmp_path):
     cv2 = pytest.importorskip("cv2")
-    draw = Draw(True)
+    draw = Draw()
     draw.draw_login_code("Me", LAN_URL, True, True)
     draw.dark_mode_flip()
     draw.get_image_obj().save(tmp_path / "code.png")

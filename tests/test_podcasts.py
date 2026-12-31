@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 
 from lib.clock import Clock
 from lib.spotify_user import SpotifyUser
@@ -94,8 +95,7 @@ def test_next_episode_of_the_same_show_gets_its_own_cover(save_token, monkeypatc
     user = connect(clock.spotify_user_1)
     clock.weather_info, clock.sunset_info = (70, 75, 60), (17, 0)
     fetched = []
-    monkeypatch.setattr(clock.misc, "get_album_art", lambda link: fetched.append(link) or True)
-    monkeypatch.setattr(clock.image_obj, "draw_album_image", lambda *args, **kwargs: None)
+    monkeypatch.setattr(requests, "get", lambda link, timeout: fetched.append(link) or MagicMock(content=Path("Icons/album_na/NA.png").read_bytes()))
     for art in ("https://i/ep1", "https://i/ep1", "https://i/ep2"):
         user.sp.currently_playing.return_value = episode(art=art)
         clock.build_image("4:20pm")

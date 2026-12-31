@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-from lib.partial_update import leave_gray_mode, partial_update, wake_update_sleep
+from lib.panel import leave_gray_mode, partial_update, show_four_grays, wake_update_sleep
 
 FONT = str(REPO / "ePaperFonts/Nintendo-DS-BIOS.ttf")
 SIZE = (400, 300)
@@ -96,7 +96,7 @@ def main():
         sys.exit("display did not start")
     try:
         start = time.time()
-        epd.display_4Gray(epd.getbuffer_4Gray(shown(old)))
+        show_four_grays(epd, shown(old))
         print(f"four-gray refresh: {time.time() - start:.2f}s", flush=True)
         time.sleep(5)
 

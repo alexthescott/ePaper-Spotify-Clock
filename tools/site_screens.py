@@ -71,14 +71,10 @@ def draw(path: str, time_str: str, songs: list, played: list, dark: bool = False
         "7PM": {"temp": 60, "desc_icon_id": "02n"}, "10PM": {"temp": 57, "desc_icon_id": "03n"},
         "1AM": {"temp": 55, "desc_icon_id": "10n"}, "4AM": {"temp": 54, "desc_icon_id": "09n"},
     }
-    clock.misc.has_sun_set = lambda *args: False
-
-    def use_saved_cover(track_id: str) -> bool:
-        Image.open(f"{track_id}.jpg").save("cache/album_art/AlbumImage.PNG")
-        clock.misc.resize_image("AlbumImage.PNG")
-        clock.misc.resize_image("AlbumImage.PNG", (46, 46))
-        return True
-    clock.misc.get_album_art = use_saved_cover
+    clock.weather.get_sunset_info.return_value = (24, 0)  # always light, unless asked for dark
+    if songs:
+        clock.album_art.link = songs[0]["id"]
+        clock.album_art.cover = clock.album_art._prepare(Path(f"{songs[0]['id']}.jpg").read_bytes())
 
     clock.spotify_user_1.needs_reauth = logged_out
     for user, song, since in zip((clock.spotify_user_1, clock.spotify_user_2), songs, played):
@@ -101,7 +97,7 @@ def main() -> None:
     rotating, two_people, (forecast,) = [
         [look_up(track, playlist, token) for track, playlist in group] for group in (ROTATING, TWO_PEOPLE, [FORECAST])]
 
-    os.makedirs("cache/album_art", exist_ok=True)
+    os.makedirs("cache", exist_ok=True)
     for number in "12":
         Path(f"cache/.authcache{number}").write_text(json.dumps({
             "access_token": "a", "refresh_token": "r", "token_type": "Bearer",

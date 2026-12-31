@@ -16,7 +16,7 @@ else
 PIP_V :=
 endif
 
-.PHONY: setup venv deps system-deps waveshare configs systemd local-test test reauth update clean list
+.PHONY: setup venv deps system-deps waveshare configs systemd local-test test benchmark reauth update clean list
 
 # Lists all targets (derived from .PHONY, so keep that list current).
 list:
@@ -106,6 +106,10 @@ local-test: deps
 test: venv
 	$(PIP) install $(PIP_V) -r requirements-dev.txt
 	$(PYTHON) -m pytest tests
+
+# Times every critical flow on this machine, without the network or the display.
+benchmark:
+	$(PYTHON) benchmarks/flows.py
 
 # Logs in to Spotify from a phone: prints a QR code to scan. For the first login,
 # or to renew before the 180-day expiry; after that the clock shows its own code.
