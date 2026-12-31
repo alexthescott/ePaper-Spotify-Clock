@@ -26,7 +26,7 @@ python3 main.py -v 		# enable STDOUT logging
 ```
 
 ### 🔒 Security Note
-`config/keys.json` holds your Spotify client secrets and OpenWeatherMap key — never commit it. It's untracked and listed in `.gitignore`; `make setup` creates it from the empty `config/keys.json.example` template. If the clock ever needs a new key, add the empty field to `keys.json.example`.
+`config/keys.json` holds your Spotify client secrets and OpenWeatherMap key — never commit it. It's untracked and listed in `.gitignore`; `make setup` creates it from the empty `config/keys.json.example` template, and the setup page on your phone fills it in. If the clock ever needs a new key, add the empty field to `keys.json.example`.
 
 **Updating a clone from when `config/keys.json` was tracked:** git will refuse the pull, or delete the file, so move your keys aside first:
 ```bash
@@ -54,17 +54,39 @@ If you're picking up this repo from a clone/fork made before this note was added
 	- generate and install a systemd unit (`epaper-clock.service`), enabling it on boot (does not start it yet — see next steps)
 
 	Running `make setup` on a non-Pi/non-Linux machine automatically skips the Pi-only steps (`system-deps`, `waveshare`, `systemd`) with a warning, so you can still use it to set up a local dev venv.
-- Start the service. The clock shows a QR code: scan it with a phone on the same Wi-Fi, and the page walks you through the rest:
-	1. Names, zip code and units.
-	2. Keys: a [Spotify app](https://developer.spotify.com/dashboard) for each person (select **Web API**, and paste in the Redirect URI the page gives you), and a free [OpenWeatherMap key](https://home.openweathermap.org/api_keys). The clock tries the keys before saving them.
-	3. Logging in to Spotify.
+- Start the clock, then [set it up from your phone](#-set-it-up-from-your-phone):
 	```bash
 	sudo systemctl start epaper-clock
-	systemctl status epaper-clock
-	journalctl -u epaper-clock -f
 	```
-	(The same logs are also kept in `cache/clock.log`.)
-- To set it up without a phone, fill in `config/keys.json` and `config/display_settings.json` before starting the service. Each Spotify app needs this **Redirect URI**, including the final slash: `https://alexthescott.github.io/ePaper-Spotify-Clock/`. Then log in with `make reauth`, and `make reauth ARGS=--secondary` for a second user.
+- If the screen stays blank, check on it with `systemctl status epaper-clock` or `journalctl -u epaper-clock -f`. The same logs are kept in `cache/clock.log`. After the first `make setup`, the Pi may need a reboot before the display responds.
+
+### 📲 Set it up from your phone
+A clock without keys shows a QR code. Scan it with a phone on the **same Wi-Fi as the clock**, and the page walks you through three steps:
+
+<p align="center">
+	<img src="docs/images/setup.png" width="400" alt="The clock's screen before it's set up, with a QR code, an address and a 6-digit code">
+	<img src="docs/images/setup-phone.png" width="240" alt="The first setup page on a phone, with settings for people, the screen and the weather">
+</p>
+
+1. **Your clock:** one or two people and their names, colors, album art side, 12- or 24-hour time, moon hours, zip code, and °F or °C.
+2. **Keys:** the page links to both sites. The clock tries the keys before saving them.
+	- A Spotify app for each person, from the [Spotify Dashboard](https://developer.spotify.com/dashboard). Select **Web API**, and paste in the Redirect URI the page gives you.
+	- A free [OpenWeatherMap key](https://home.openweathermap.org/api_keys).
+3. **Spotify login:** log in and tap **Agree**. The clock restarts and shows your music. This step can wait: the clock then shows a login code instead.
+
+You can change all of this later: see [Changing settings from a phone](#-changing-settings-from-a-phone).
+
+**Without a phone:** fill in `config/keys.json` and `config/display_settings.json` before starting the clock. Each Spotify app needs this Redirect URI, including the final slash: `https://alexthescott.github.io/ePaper-Spotify-Clock/`. Then log in with `make reauth`, and `make reauth ARGS=--secondary` for a second user.
+
+### 📱 Changing settings from a phone
+On the same Wi-Fi, open the clock's address, such as `http://192.168.1.50:8080` or `http://<pi-host>.local:8080`. The clock shows a 6-digit code for 5 minutes. Enter it to change anything you picked during setup. The clock restarts to use the changes.
+
+- **If you lose the address,** unplug the clock and plug it back in. It shows a QR code for the page for 2 minutes, unless it's waiting for a Spotify login.
+- **Who can use it:** anyone on your network who can read the clock's screen. Five wrong codes lock it for a minute.
+- **Keys** cross your Wi-Fi unencrypted, because the clock can't have an HTTPS certificate, so don't enter them on guest or shared Wi-Fi. Saved keys are never sent back to a phone.
+- **To turn it off,** add `"phone_settings": {"settings_page": false}` to `config/display_settings.json` and restart the clock. A clock without keys still shows the setup page.
+
+### 🧪 Development
 - For local development/testing without ePaper hardware: `make local-test` (equivalent to `python3 main.py --local`), which renders to `test_output/clock_output.png` via the automatic hardware-unavailable fallback.
 - To run the tests: `make test`. They need no display, network or real credentials. The relay page's tests are skipped without Node.js.
 - To time every critical flow: `make benchmark`. With the clock stopped, `benchmarks/panel.py` times the real display.
@@ -72,14 +94,6 @@ If you're picking up this repo from a clone/fork made before this note was added
 
 ### 🔤 Fonts
 `ePaperFonts/Nintendo-DS-BIOS.ttf` includes extra glyphs (accented Latin, Cyrillic, Japanese, Korean) from [Galmuri9](https://github.com/quiple/galmuri), used under the SIL Open Font License (`ePaperFonts/Galmuri-LICENSE.txt`). `tools/extend_font.py` is the script that added them.
-
-### 📱 Changing settings from a phone
-On the same Wi-Fi, open the clock's address, such as `http://192.168.1.50:8080` or `http://<pi-host>.local:8080`. The clock shows a 6-digit code for 5 minutes. Enter it to change names, colors, night hours, the weather's location, or keys. The clock restarts to use the changes.
-
-- **If you lose the address,** unplug the clock and plug it back in. It shows a QR code for the page for 2 minutes, unless it's waiting for a Spotify login.
-- **Who can use it:** anyone on your network who can read the clock's screen. Five wrong codes lock it for a minute.
-- **Keys** cross your Wi-Fi unencrypted, because the clock can't have an HTTPS certificate, so don't enter them on guest or shared Wi-Fi. Saved keys are never sent back to a phone.
-- **To turn it off,** add `"phone_settings": {"settings_page": false}` to `config/display_settings.json` and restart the clock. A clock without keys still shows the setup page.
 
 ### 🔁 Logging back in to Spotify
 Spotify logins expire **180 days after you authorize the app**, however often the clock refreshes its access token. When that happens, or if it has no saved login, the clock shows a QR code:
@@ -96,7 +110,7 @@ Only the logged-out user's half of the screen changes. The other half keeps show
 
 For the last 14 days before a login expires, the bottom bar counts down, e.g. `! REAUTH 9D`. To renew early, run `make reauth` on the Pi and scan the code it prints. Add `ARGS=--secondary` for the second user.
 
-**Updating from a version that used an SSH tunnel:** run `make deps` before restarting the service, since there's a new dependency, and add the Redirect URI from the [Install Guide](#-install-guide) to each Spotify app.
+**Updating from a version that used an SSH tunnel:** run `make deps` before restarting the service, since there's a new dependency, and add the Redirect URI from [Set it up from your phone](#-set-it-up-from-your-phone) to each Spotify app.
 
 #### How it works
 Spotify only redirects to HTTPS addresses, or to `127.0.0.1`, which on a phone means the phone itself. So the login goes through a small static page, [`docs/index.html`](docs/index.html), hosted on GitHub Pages:
