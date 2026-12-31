@@ -30,7 +30,7 @@ def evening(monkeypatch):
         user = clock.spotify_user_1
         clock.epd, clock.local_run = MagicMock(), False
         user.sp, user.needs_reauth = MagicMock(), False
-        shown = SimpleNamespace(screens=[], ticks=[], requests=0, forecasts=[], clock=clock)
+        shown = SimpleNamespace(screens=[], ticks=[], requests=0, forecasts=[], night_times=[], clock=clock)
 
         def ask(**kwargs):
             shown.requests += 1
@@ -46,7 +46,8 @@ def evening(monkeypatch):
             user.shows_listening = user.song_ends_at is not None
             screen[0] = "login" if user.needs_reauth else "music" if user.shows_listening else "idle"
 
-        def draw_night(image, when, forecast, location):
+        def draw_night(image, when, forecast, location, time_str):
+            shown.night_times.append(time_str)
             screen[0] = "moon"
 
         def draw_to_epd():
@@ -72,7 +73,7 @@ def evening(monkeypatch):
         monkeypatch.setattr(user, "_ensure_fresh_token", lambda: None)
         monkeypatch.setattr(user, "pick_up_reauth", lambda: None)
         user.sp.currently_playing.side_effect = ask
-        for name, fake in (("pause", pause), ("build_image", build_image), ("draw_to_epd", draw_to_epd), ("push_time", shown.ticks.append),
+        for name, fake in (("pause", pause), ("build_image", build_image), ("draw_to_epd", draw_to_epd), ("push_time", lambda time_str: shown.ticks.append((now[0], time_str))),
                            ("set_weather", lambda: setattr(clock, "weather_info", (1, 2, 3))), ("set_sunset_info", lambda: None)):
             monkeypatch.setattr(clock, name, fake)
         monkeypatch.setattr(clock.weather, "get_forecast", shown.forecasts.append)
@@ -98,8 +99,30 @@ def test_quiet_night(evening):
     assert (first, second, third) == ("idle", "moon", "idle")
     assert at("22:00") <= moon_at <= at("22:01") and at("06:00", 31) <= day_at <= at("06:01", 31)
     moons = [when for when, screen in shown.screens if screen == "moon"]
-    assert len(moons) == 2 and at("00:00", 31) <= moons[1] <= at("00:01", 31)  # redrawn once, for the new date
-    assert shown.forecasts == [date(2026, 12, 31)] * 2  # tomorrow's before midnight, today's after
+    assert 15 <= len(moons) <= 18  # a full refresh every half hour
+    assert any(at("00:00", 31) <= when <= at("00:01", 31) for when in moons)  # and for the new date
+    assert set(shown.forecasts) == {date(2026, 12, 31)}  # tomorrow's before midnight, today's after
+
+
+def test_time_is_right_all_night(evening):
+    shown = evening(at("22:00"), at("05:59", 31))
+    for when, time_str in shown.ticks:
+        assert when.strftime("%-I:%M%p").lower() == time_str and when.second <= 15
+    assert len(shown.ticks) + len(shown.night_times) >= 470  # of 479 minutes
+
+
+def test_v1_displays_leave_the_time_out(evening, monkeypatch):
+    shown = evening(at("22:10"), at("05:00", 31), prepare=lambda clock: monkeypatch.setattr(clock.ds, "partial_update", False))
+    assert shown.night_times == [None, None] and not shown.ticks  # drawn at 10pm and midnight
+
+
+def test_failed_time_update_leads_to_a_full_redraw(evening):
+    def failing(clock):
+        def push_time(time_str):
+            raise OSError("SPI")
+        clock.push_time = push_time
+    shown = evening(at("22:10"), at("22:20"), prepare=failing)
+    assert 3 <= len(shown.screens) <= 12
 
 
 def test_music_interrupts_the_night_then_the_moon_returns(evening):

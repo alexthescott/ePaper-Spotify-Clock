@@ -10,7 +10,7 @@ from typing import Callable, List, NoReturn, Optional, Tuple
 from lib.display_settings import DisplaySettings, display_settings
 from lib.draw import Draw
 from lib.weather import Weather, WeatherInfo, SunsetInfo, FourHourForecast
-from lib.overnight import draw_overnight
+from lib.overnight import draw_night_time, draw_overnight
 from lib.partial_update import wake_update_sleep
 from lib.spotify_reauth import LoginServer
 from lib.spotify_user import SpotifyUser
@@ -32,6 +32,7 @@ WEATHER_REFRESH_SECONDS = 15 * 60
 NIGHT_STARTS = 22
 NIGHT_ENDS = 6
 MUSIC_GRACE_SECONDS = 15 * 60
+NIGHT_REDRAW_SECONDS = 30 * 60  # clears ghosting from the minute updates, and moves the stars
 
 # A full refresh flashes the whole screen, so skipping through songs only
 # causes one a minute.
@@ -60,6 +61,7 @@ class Clock:
         self.last_full_refresh: float = 0.0
         self.next_song_check: Optional[float] = None
         self.song_changed: bool = False
+        self.night_time: Optional[str] = None  # the time on the night screen; V1 displays leave it out
         self.night_shown_for: Optional[date] = None  # the date on the night screen, if it's up
         self.time_elapsed: float = 15.0
         self.old_time: Optional[dt] = None
@@ -287,7 +289,10 @@ class Clock:
         Changes just the time on the display, between full refreshes.
         """
         old = self.image_obj.get_image_obj().copy()
-        self.image_obj.replace_time(time_str, self.flip_to_dark)
+        if self.night_shown_for:
+            draw_night_time(self.image_obj, time_str)
+        else:
+            self.image_obj.replace_time(time_str, self.flip_to_dark)
         if self.local_run:
             self.save_local_file()
         else:
@@ -312,8 +317,8 @@ class Clock:
 
     def night(self) -> None:
         """
-        One round of night mode: draws the moon if it isn't up yet, then sleeps
-        until music starts, the date changes, or a few minutes pass.
+        One round of night mode: draws the moon if it's due, or else just changes
+        the time, then sleeps until music starts or the time or date changes.
         """
         for user in filter(None, (self.spotify_user_1, self.spotify_user_2)):
             user.pick_up_reauth()
@@ -323,11 +328,31 @@ class Clock:
             if not self.is_night():
                 return
         now = dt.now()
-        if self.night_shown_for != now.date() and self.show_night_screen(now):
+        ticks = self.ds.partial_update
+        is_due = self.night_shown_for != now.date() or ticks and time() - self.last_full_refresh >= NIGHT_REDRAW_SECONDS
+        if not is_due:
+            time_str = self.get_time_str()
+            if ticks and time_str != self.night_time:
+                logger.info("\ttime_str:%s", time_str)
+                try:
+                    self.push_time(time_str)
+                except Exception:
+                    self.last_full_refresh = 0.0  # what's on the display is unknown, so redraw it all
+                    raise
+                self.night_time = time_str
+        elif not self.show_night_screen(now):
+            self.wait(300, in_night_mode=True)
+            return
+        else:
             self.night_shown_for = now.date()
             self.last_full_refresh = time()
             for user in filter(None, (self.spotify_user_1, self.spotify_user_2)):
                 user.shows_listening = False  # so even the same song coming back on counts as new
+        now = dt.now()
+        if ticks:
+            if self.get_time_str() == self.night_time:  # or the minute changed while drawing
+                self.wait(61 - now.second, in_night_mode=True)
+            return
         if now.hour < NIGHT_ENDS:
             changes_at = dt.combine(now.date(), datetime_time(NIGHT_ENDS))
         else:
@@ -346,7 +371,8 @@ class Clock:
                 logger.exception("No forecast for the night screen: %s", e)
                 forecast = None
             self.image_obj.clear_image()
-            draw_overnight(self.image_obj, now, forecast, self.weather.lat_long)
+            self.night_time = self.get_time_str() if self.ds.partial_update else None
+            draw_overnight(self.image_obj, now, forecast, self.weather.lat_long, self.night_time)
             if self.local_run:
                 self.save_local_file()
                 return True

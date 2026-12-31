@@ -6,7 +6,7 @@ import pytest
 from PIL import ImageChops, ImageFilter
 
 from lib.draw import Draw
-from lib.overnight import Forecast, draw_overnight, moon_name, moon_phase, render_moon
+from lib.overnight import Forecast, draw_night_time, draw_overnight, moon_name, moon_phase, render_moon
 from lib.stars import CATALOG, altitude_azimuth, visible_stars
 from lib.weather import Weather
 
@@ -121,12 +121,13 @@ def test_moon_is_upside_down_in_the_south():
 
 @pytest.mark.parametrize("magnitude", [0, 2, 3, 4, 5])  # one of each size of star
 @pytest.mark.parametrize("today", [TODAY, None])
-def test_no_star_can_touch_the_text(monkeypatch, today, magnitude):
+@pytest.mark.parametrize("time_str", [None, "1:11am", "10:00pm", "20:00"])
+def test_no_star_can_touch_the_text(monkeypatch, today, magnitude, time_str):
     """Fills the whole sky with stars, so this holds for any place and night."""
     def shot(now, stars):
         monkeypatch.setattr("lib.overnight.visible_stars", lambda *args: stars)
         draw = Draw()
-        draw_overnight(draw, now, today, SAN_DIEGO)
+        draw_overnight(draw, now, today, SAN_DIEGO, time_str)
         return draw.get_image_obj()
     everywhere = [(x, y, magnitude) for y in range(300) for x in range(400)]
     text_area = (206, 0, 400, 300)  # right of the moon
@@ -148,3 +149,38 @@ def test_only_a_large_centered_date_without_a_location(day):
     left, top, right, bottom = draw.get_image_obj().getbbox()
     assert left >= 10 and right <= 390 and abs(left - (400 - right)) <= 12 and abs(top - (300 - bottom)) <= 12
     assert right - left > 250 and bottom - top > 130
+
+
+@pytest.mark.parametrize("location", [SAN_DIEGO, SYDNEY, (None, None)])
+@pytest.mark.parametrize("today", [TODAY, None])
+@pytest.mark.parametrize("before, after", [("9:59pm", "10:00pm"), ("12:59am", "1:00am"), ("11:11pm", "11:12pm"), ("23:59", "0:00")])
+def test_new_time_matches_a_full_redraw(before, after, today, location):
+    def shot(time_str):
+        draw = Draw()
+        draw_overnight(draw, datetime(2026, 9, 23, 2), today, location, time_str)
+        return draw
+    old = shot(before)
+    changed = old.get_image_obj().copy()
+    draw_night_time(old, after)
+    new = old.get_image_obj()
+    assert ImageChops.difference(new, shot(after).get_image_obj()).getbbox() is None
+    pairs = {(a, b) for a, b in zip(changed.tobytes(), new.tobytes()) if a != b}
+    assert pairs and pairs <= {(0, 255), (255, 0)}  # all a partial update can show
+
+
+def test_time_box_holds_every_time_and_misses_the_moon():
+    draw = Draw()
+    for location, forecast in ((SAN_DIEGO, TODAY), (SAN_DIEGO, None), ((None, None), None)):
+        draw_overnight(draw, datetime(2026, 9, 23, 2), forecast, location, "1:11am")
+        left, top, right, bottom = draw.night_time_spot.box
+        assert right < 400 and left > (0 if None in location else 204)
+        blank = draw.get_image_obj().copy()
+        blank.paste(0, (left, top, right + 1, bottom + 1))
+        for hour in range(24):
+            for minute in (0, 11, 28, 44, 59):
+                now = datetime(2026, 9, 23, hour, minute)
+                for time_str in (now.strftime("%-I:%M%p").lower(), now.strftime("%-H:%M")):
+                    draw_night_time(draw, time_str)
+                    rest = draw.get_image_obj().copy()
+                    rest.paste(0, (left, top, right + 1, bottom + 1))
+                    assert rest.tobytes() == blank.tobytes()

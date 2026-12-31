@@ -1,7 +1,7 @@
 """
 The night screen, up from 10pm to 6am unless someone is listening: tonight's
-moon and stars, and the coming day's forecast. It is only redrawn at midnight,
-so it leaves out anything that would go stale, like the time.
+moon and stars, and the coming day's forecast, plus the time on displays that can change it
+without redrawing everything.
 
 Icons/moon/full_moon.png is NASA's "Full Moon" (GSFC_20171208_Archive_e001861),
 rendered from Lunar Reconnaissance Orbiter data. Credit: NASA/Goddard Space
@@ -117,11 +117,48 @@ def _forecast_bar(draw, forecast: Forecast) -> None:
     ink.text((x, 260), _fit(draw, forecast.description, draw.DSfnt32, high_x - 10 - x), font=draw.DSfnt32, fill=WHITE)
 
 
-def _draw_date_only(draw, now: datetime) -> None:
-    """The weekday and date as large as they fit, in the middle of the screen."""
+@dataclass
+class TimeSpot:
+    """Where the time goes. box has room for any time, and nothing else is drawn in it."""
+    center: int
+    y: int
+    size: int  # of the digits; am and pm are half as large
+    box: Tuple[int, int, int, int]
+
+
+def _time_fonts(draw, size: int):
+    return draw.DSfnt64.font_variant(size=size), draw.DSfnt64.font_variant(size=size // 2)
+
+
+def _time_spot(draw, center: int, y: int, size: int) -> TimeSpot:
+    large, small = _time_fonts(draw, size)
+    length = draw.image_draw.textlength
+    widest = 4 * max(length(digit, font=large) for digit in "0123456789") + length(":", font=large)
+    widest += max(length("am", font=small), length("pm", font=small))
+    top = draw.image_draw.textbbox((0, y), "0123456789:", font=large)[1]
+    bottom = draw.image_draw.textbbox((0, y + size * 22 // 64), "apm", font=small)[3]
+    half = math.ceil(widest / 2) + 1
+    return TimeSpot(center, y, size, (center - half, top, center + half, bottom))
+
+
+def draw_night_time(draw, time_str: str) -> None:
+    """Draws or replaces the time, in the pure black and white a partial update needs."""
+    spot = draw.night_time_spot
+    large, small = _time_fonts(draw, spot.size)
+    am_pm = time_str[-2:] if time_str.endswith(("am", "pm")) else ""
+    digits = time_str[:-2] if am_pm else time_str
+    digits_width = draw.image_draw.textlength(digits, font=large)
+    x = spot.center - int(digits_width + draw.image_draw.textlength(am_pm, font=small)) // 2
+    draw.image_draw.rectangle(spot.box, fill=BLACK)
+    draw.image_draw.text((x, spot.y), digits, font=large, fill=WHITE)
+    draw.image_draw.text((x + digits_width, spot.y + spot.size * 22 // 64), am_pm, font=small, fill=WHITE)
+
+
+def _draw_date_only(draw, now: datetime, time_str: Optional[str]) -> None:
+    """The time, weekday and date as large as they fit, in the middle of the screen."""
     lines = []
     for text in (now.strftime("%A"), now.strftime("%b %-d")):
-        size = 160  # the pixel font is only sharp at multiples of 16
+        size = 96 if time_str else 160  # the pixel font is only sharp at multiples of 16
         while True:
             font = draw.DSfnt64.font_variant(size=size)
             box = draw.image_draw.textbbox((0, 0), text, font=font)
@@ -129,39 +166,52 @@ def _draw_date_only(draw, now: datetime) -> None:
                 break
             size -= 16
         lines.append((text, font, box))
-    gap = 28
-    y = (HEIGHT - gap - sum(box[3] - box[1] for _, _, box in lines)) // 2
+    gap = 24 if time_str else 28
+    height = gap + sum(box[3] - box[1] for _, _, box in lines)
+    if time_str:
+        top, bottom = _time_spot(draw, WIDTH // 2, 0, 96).box[1::2]
+        y = (HEIGHT - height - gap - (bottom - top)) // 2
+        draw.night_time_spot = _time_spot(draw, WIDTH // 2, y - top, 96)
+        draw_night_time(draw, time_str)
+        y += bottom - top + gap
+    else:
+        y = (HEIGHT - height) // 2
     for (text, font, box), shade in zip(lines, (LIGHT, WHITE)):
         x = (WIDTH - (box[2] - box[0])) // 2
         draw.image_draw.text((x - box[0], y - box[1]), text, font=font, fill=shade)
         y += box[3] - box[1] + gap
 
 
-def draw_overnight(draw, now: datetime, forecast: Optional[Forecast], location: Tuple[Optional[float], Optional[float]]) -> None:
+def draw_overnight(draw, now: datetime, forecast: Optional[Forecast], location: Tuple[Optional[float], Optional[float]],
+                   time_str: Optional[str] = None) -> None:
     """
     Fills draw's image with the moon, the forecast, and the stars really in the
     sky at location, a (latitude, longitude). Without a forecast the sky has the
     screen to itself, and without a location there's only the date, drawn large.
+    Leave out time_str if the display can't keep it up to date.
 
     The moon isn't placed among the stars: it's hundreds of times too big here,
     and may be below the horizon.
     """
     draw.image_draw.rectangle((0, 0, WIDTH, HEIGHT), fill=BLACK)
     if None in location:
-        _draw_date_only(draw, now)
+        _draw_date_only(draw, now, time_str)
         return
     phase = moon_phase(now)
     diameter, left, middle = 196, 8, (BAR_Y if forecast else HEIGHT) // 2
 
-    lines = [
-        (middle - 66, now.strftime("%A"), draw.DSfnt32, LIGHT),
-        (middle - 40, now.strftime("%b %-d"), draw.DSfnt64, WHITE),
-        (middle + 18, moon_name(phase), draw.DSfnt32, WHITE),
-    ]
+    lines = [(middle + 18, moon_name(phase), draw.DSfnt32, WHITE)]
+    if time_str:
+        lines.append((middle - 14, now.strftime("%a, %b %-d"), draw.DSfnt32, LIGHT))
+    else:
+        lines += [(middle - 66, now.strftime("%A"), draw.DSfnt32, LIGHT), (middle - 40, now.strftime("%b %-d"), draw.DSfnt64, WHITE)]
     if forecast:
         lines.append((middle + 50, f"Sunrise {forecast.sunrise}", draw.DSfnt16, LIGHT))
     lines = [((302 - draw.image_draw.textlength(text, font=font) // 2, y), text, font, shade) for y, text, font, shade in lines]
     text_boxes = [draw.image_draw.textbbox(position, text, font=font) for position, text, font, _ in lines]
+    if time_str:
+        draw.night_time_spot = _time_spot(draw, 302, middle - 72, 64)
+        text_boxes.append(draw.night_time_spot.box)
 
     reach = STAR_CLEARANCE + 2  # the brightest stars are drawn 2 pixels out from their middle
     for x, y, magnitude in visible_stars(*location, now, WIDTH, middle * 2):
@@ -179,6 +229,8 @@ def draw_overnight(draw, now: datetime, forecast: Optional[Forecast], location: 
 
     for position, text, font, shade in lines:
         draw.image_draw.text(position, text, font=font, fill=shade)
+    if time_str:
+        draw_night_time(draw, time_str)
     if forecast:
         draw.image_draw.rectangle((0, BAR_Y, WIDTH, HEIGHT), fill=BLACK)
         _forecast_bar(draw, forecast)
