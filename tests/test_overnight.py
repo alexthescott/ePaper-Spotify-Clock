@@ -7,7 +7,7 @@ import pytest
 from PIL import ImageChops, ImageFilter
 
 from lib.draw import Draw
-from lib.moon import moon_name, moon_phase, render_moon
+from lib.moon import moon_phase, render_moon
 from lib.overnight import Forecast, draw_night_time, draw_overnight
 from lib.stars import CATALOG, direction, make_star, sidereal_time, visible_stars
 from lib.weather import Weather
@@ -17,16 +17,15 @@ SAN_DIEGO, SYDNEY = (32.72, -117.16), (-33.87, 151.21)
 NIGHT = datetime(2026, 12, 31, 10, tzinfo=timezone.utc)  # 2am in San Diego
 
 
-@pytest.mark.parametrize("when, phase, name", [  # published times, UTC
-    (datetime(2024, 4, 8, 18, 21), 0.0, "New moon"),  # total solar eclipse
-    (datetime(2025, 3, 14, 6, 55), 0.5, "Full moon"),  # total lunar eclipse
-    (datetime(2000, 1, 6, 18, 14), 0.0, "New moon"),
-    (datetime(2000, 1, 21, 4, 40), 0.5, "Full moon"),
+@pytest.mark.parametrize("when, phase", [  # published times, UTC
+    (datetime(2024, 4, 8, 18, 21), 0.0),  # total solar eclipse
+    (datetime(2025, 3, 14, 6, 55), 0.5),  # total lunar eclipse
+    (datetime(2000, 1, 6, 18, 14), 0.0),
+    (datetime(2000, 1, 21, 4, 40), 0.5),
 ])
-def test_phase_matches_real_moons(when, phase, name):
+def test_phase_matches_real_moons(when, phase):
     found = moon_phase(when.replace(tzinfo=timezone.utc))
     assert min(abs(found - phase), 1 - abs(found - phase)) < 0.005  # about 3.5 hours
-    assert moon_name(found) == name
 
 
 def test_the_right_side_is_lit():
@@ -51,7 +50,7 @@ def test_long_words_stay_on_screen():
     draw = Draw()
     width = draw.image_draw.textlength
     draw_overnight(draw, datetime(2026, 9, 23, 2), Forecast("Tomorrow", -12, -18, "11", "Thunderstorm with heavy drizzle", "12:50pm"), SAN_DIEGO)
-    assert width("Wednesday", font=draw.DSfnt32) < 190 and width("Waxing gibbous", font=draw.DSfnt32) < 190
+    assert width("Wednesday", font=draw.DSfnt32) < 190 and width("Sunrise 12:50pm", font=draw.DSfnt32) < 190
 
 
 @pytest.mark.parametrize("day, expected", [
@@ -177,6 +176,17 @@ def test_new_time_matches_a_full_redraw(before, after, today, location):
     assert ImageChops.difference(new, shot(after).get_image_obj()).getbbox() is None
     pairs = {(a, b) for a, b in zip(changed.tobytes(), new.tobytes()) if a != b}
     assert pairs and pairs <= {(0, 255), (255, 0)}  # all a partial update can show
+
+
+def test_night_time_is_large_with_a_white_date_and_gray_sunrise():
+    draw = Draw()
+    draw_overnight(draw, datetime(2026, 9, 23, 22), TODAY, SAN_DIEGO, "10:47pm")
+    left, top, right, bottom = draw.night_time_spot.box
+    assert bottom - top > 1.4 * draw.DSfnt64.getbbox("0123456789:")[3] * 36 / 44
+    beside_moon = draw.get_image_obj().crop((230, bottom + 8, 374, 224))
+    date, sunrise = beside_moon.crop((0, 0, 144, 30)), beside_moon.crop((0, 40, 144, 70))
+    assert date.getextrema()[1] == 0xFF and sum(v == 0xFF for v in date.tobytes()) > 200
+    assert sum(v == 0xC0 for v in sunrise.tobytes()) > 200
 
 
 def test_time_box_holds_every_time_and_misses_the_moon():

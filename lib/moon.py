@@ -33,12 +33,6 @@ def moon_phase(when: datetime) -> float:
     return elongation % 360 / 360
 
 
-def moon_name(phase: float) -> str:
-    names = ("New moon", "Waxing crescent", "First quarter", "Waxing gibbous",
-             "Full moon", "Waning gibbous", "Last quarter", "Waning crescent")
-    return names[int(phase * 8 + 0.5) % 8]
-
-
 @lru_cache(maxsize=1)
 def _moon_surface(diameter: int) -> List[Tuple[int, float, float, float, int, int]]:
     """

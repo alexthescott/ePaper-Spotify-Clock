@@ -11,7 +11,7 @@ from typing import List, NamedTuple, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from lib.album_art import to_four_grays
-from lib.moon import moon_name, moon_phase, render_moon
+from lib.moon import moon_phase, render_moon
 from lib.stars import visible_stars
 from lib.text_layout import pixel_font, split_am_pm
 
@@ -20,7 +20,7 @@ WIDTH, HEIGHT = 400, 300
 STAR_CLEARANCE = 4  # empty pixels kept between any star and any text
 BAR_Y = 224  # the clock's bottom bar starts here in the daytime too
 TEXT_CENTER = 302  # of everything written beside the moon
-MOON_LEFT, MOON_DIAMETER = 8, 196
+MOON_LEFT, MOON_DIAMETER = 4, 196
 
 Box = Tuple[int, int, int, int]
 Location = Tuple[Optional[float], Optional[float]]  # latitude and longitude
@@ -83,35 +83,39 @@ class TimeSpot:
     """Where the time goes. box has room for any time, and nothing else is drawn in it."""
     center: int
     y: int
-    size: int  # of the digits; am and pm are half as large
+    size: int  # of the digits
+    am_pm_size: int
     box: Box
 
 
-def _time_fonts(size: int):
-    return pixel_font("DS", size), pixel_font("DS", size // 2)
+def _am_pm_drop(size: int, am_pm_size: int) -> int:
+    """How far below the digits' y am and pm go, so that both stand on the same line."""
+    return (size - am_pm_size) * 22 // 32
 
 
-def _time_spot(draw, center: int, y: int, size: int) -> TimeSpot:
-    large, small = _time_fonts(size)
+def _time_spot(draw, center: int, y: int, size: int, am_pm_size: int) -> TimeSpot:
+    large, small = pixel_font("DS", size), pixel_font("DS", am_pm_size)
     length = draw.image_draw.textlength
-    widest = 4 * max(length(digit, font=large) for digit in "0123456789") + length(":", font=large)
-    widest += max(length("am", font=small), length("pm", font=small))
+    digit = max(length(digit, font=large) for digit in "0123456789")
+    am_pm = max(length("am", font=small), length("pm", font=small))
+    # Four digits start with a 1 when there's an am or pm
+    widest = 3 * digit + length(":", font=large) + max(digit, length("1", font=large) + am_pm)
     top = draw.image_draw.textbbox((0, y), "0123456789:", font=large)[1]
-    bottom = draw.image_draw.textbbox((0, y + size * 22 // 64), "apm", font=small)[3]
+    bottom = draw.image_draw.textbbox((0, y + _am_pm_drop(size, am_pm_size)), "apm", font=small)[3]
     half = math.ceil(widest / 2) + 1
-    return TimeSpot(center, y, size, (center - half, top, center + half, bottom))
+    return TimeSpot(center, y, size, am_pm_size, (center - half, top, center + half, bottom))
 
 
 def draw_night_time(draw, time_str: str) -> None:
     """Draws or replaces the time, in the pure black and white a partial update needs."""
     spot = draw.night_time_spot
-    large, small = _time_fonts(spot.size)
+    large, small = pixel_font("DS", spot.size), pixel_font("DS", spot.am_pm_size)
     digits, am_pm = split_am_pm(time_str)
     digits_width = draw.image_draw.textlength(digits, font=large)
     x = spot.center - int(digits_width + draw.image_draw.textlength(am_pm, font=small)) // 2
     draw.image_draw.rectangle(spot.box, fill=BLACK)
     draw.image_draw.text((x, spot.y), digits, font=large, fill=WHITE)
-    draw.image_draw.text((x + digits_width, spot.y + spot.size * 22 // 64), am_pm, font=small, fill=WHITE)
+    draw.image_draw.text((x + digits_width, spot.y + _am_pm_drop(spot.size, spot.am_pm_size)), am_pm, font=small, fill=WHITE)
 
 
 def _largest_font(draw, text: str, size: int) -> ImageFont.FreeTypeFont:
@@ -131,10 +135,10 @@ def _draw_date_only(draw, now: datetime, time_str: Optional[str]) -> None:
     height = gap + sum(bottom - top for *_, (_, top, _, bottom) in lines)
     y = (HEIGHT - height) // 2
     if time_str:
-        _, top, _, bottom = _time_spot(draw, WIDTH // 2, 0, size).box
+        _, top, _, bottom = _time_spot(draw, WIDTH // 2, 0, size, size // 2).box
         time_height = bottom - top + gap
         y = (HEIGHT - height - time_height) // 2
-        draw.night_time_spot = _time_spot(draw, WIDTH // 2, y - top, size)
+        draw.night_time_spot = _time_spot(draw, WIDTH // 2, y - top, size, size // 2)
         draw_night_time(draw, time_str)
         y += time_height
     for text, font, shade, (left, top, right, bottom) in lines:
@@ -157,15 +161,14 @@ def _line(draw, y: int, text: str, font: ImageFont.FreeTypeFont, shade: int) -> 
 
 
 def _lines_beside_moon(draw, now: datetime, forecast: Optional[Forecast], middle: int, has_time: bool) -> List[Line]:
-    """The date, the moon's phase and the sunrise, leaving room for the time if it's shown."""
-    lines = [_line(draw, middle + 18, moon_name(moon_phase(now)), draw.DSfnt32, WHITE)]
+    """The date and the sunrise, below the time if it's shown."""
     if has_time:
-        lines.append(_line(draw, middle - 14, now.strftime("%a, %b %-d"), draw.DSfnt32, LIGHT))
+        lines = [_line(draw, middle + 3, now.strftime("%a, %b %-d"), draw.DSfnt32, WHITE)]
     else:
-        lines.append(_line(draw, middle - 66, now.strftime("%A"), draw.DSfnt32, LIGHT))
-        lines.append(_line(draw, middle - 40, now.strftime("%b %-d"), draw.DSfnt64, WHITE))
+        lines = [_line(draw, middle - 58, now.strftime("%A"), draw.DSfnt32, LIGHT),
+                 _line(draw, middle - 32, now.strftime("%b %-d"), draw.DSfnt64, WHITE)]
     if forecast:
-        lines.append(_line(draw, middle + 50, f"Sunrise {forecast.sunrise}", draw.DSfnt16, LIGHT))
+        lines.append(_line(draw, middle + 39, f"Sunrise {forecast.sunrise}", draw.DSfnt32, LIGHT))
     return lines
 
 
@@ -204,10 +207,11 @@ def draw_overnight(draw, now: datetime, forecast: Optional[Forecast], location: 
         _draw_date_only(draw, now, time_str)
         return
     middle = (BAR_Y if forecast else HEIGHT) // 2
-    lines = _lines_beside_moon(draw, now, forecast, middle, has_time=bool(time_str))
+    text_middle = middle if forecast else middle + 18  # there's no sunrise below the date
+    lines = _lines_beside_moon(draw, now, forecast, text_middle, has_time=bool(time_str))
     text_boxes = [line.box for line in lines]
     if time_str:
-        draw.night_time_spot = _time_spot(draw, TEXT_CENTER, middle - 72, 64)
+        draw.night_time_spot = _time_spot(draw, TEXT_CENTER, text_middle - 77, 96, 32)
         text_boxes.append(draw.night_time_spot.box)
 
     _draw_stars(draw, now, location, middle * 2, text_boxes)
