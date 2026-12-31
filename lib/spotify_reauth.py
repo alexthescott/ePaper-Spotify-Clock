@@ -2,7 +2,7 @@
 Logs a Spotify account back in from a phone, once its refresh token expires
 (see REFRESH_TOKEN_LIFETIME_DAYS in lib/spotify_user.py).
 
-1. The clock shows a QR code for http://<clock's address>:8080/
+1. The clock shows a QR code for http://<clock's address>:8080/ (or the next free port)
 2. LoginServer redirects the phone to Spotify's login page.
 3. Spotify redirects to the HTTPS page in docs/, because it doesn't allow plain
    HTTP to a LAN address. That page forwards the phone to /callback here.
@@ -13,6 +13,7 @@ The clock runs this by itself. `make reauth` runs it by hand, for a first login
 or to renew early.
 """
 import argparse
+import errno
 import hmac
 import ipaddress
 import re
@@ -31,6 +32,7 @@ from lib.display_settings import display_settings
 from lib.spotify_user import SpotifyUser
 
 PORT = 8080
+PORTS_TO_TRY = 10  # other software may hold the first few, e.g. IPFS uses 8080
 TIMEOUT_SECONDS = 10 * 60
 LOCAL_NETWORKS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "127.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 
@@ -70,11 +72,20 @@ class LoginServer:
         self.nonce = secrets.token_urlsafe(16)
         self.lock = threading.Lock()
         self.done = False
-        self.httpd = ThreadingHTTPServer(("0.0.0.0", PORT), self._make_handler())
+        self.httpd = self._bind()
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         logger.info("Waiting for %s to log in to Spotify on port %d", name, self.port)
+
+    def _bind(self) -> ThreadingHTTPServer:
+        for port in range(PORT, PORT + PORTS_TO_TRY):
+            try:
+                return ThreadingHTTPServer(("0.0.0.0", port), self._make_handler())
+            except OSError as e:
+                if e.errno != errno.EADDRINUSE:
+                    raise
+        raise OSError(errno.EADDRINUSE, f"Ports {PORT} to {PORT + PORTS_TO_TRY - 1} are all in use")
 
     def stop(self) -> None:
         self.httpd.shutdown()
@@ -165,8 +176,7 @@ def run_reauth(main_user: bool = True, name: str = "Spotify User") -> bool:
     try:
         server = LoginServer(name, main_user, on_success=done.set)
     except OSError as e:
-        print(f"Can't use port {PORT}: {e}")
-        print("If the clock is showing a login code, scan that one instead.")
+        print(f"Can't start the login server: {e}")
         return False
 
     url = server.url()

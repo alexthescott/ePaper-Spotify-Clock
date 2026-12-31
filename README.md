@@ -102,14 +102,14 @@ Spotify only redirects to HTTPS addresses, or to `127.0.0.1`, which on a phone m
 3. Spotify sends the phone to the page, which reads the address from `state` and forwards the phone to the clock.
 4. The clock checks the one-time value, then trades the login code for a token.
 
-The page keeps no list of clocks, so any number of them can share it. It only forwards to private network addresses. The login code does pass through GitHub Pages, but can't be used without your client secret, which never leaves the Pi. The clock only listens on port 8080 while someone is logged out, or while `make reauth` is running.
+The page keeps no list of clocks, so any number of them can share it. It only forwards to private network addresses. The login code does pass through GitHub Pages, but can't be used without your client secret, which never leaves the Pi. The clock only listens on port 8080 (or the next free port, up to 8089) while someone is logged out, or while `make reauth` is running.
 
 #### If the phone can't reach the clock
 Guest Wi-Fi often stops devices from talking to each other. From a computer with SSH access, open a tunnel instead, run `make reauth` in that session, and open `http://127.0.0.1:8080/` on the computer:
 ```bash
 ssh -L 8080:127.0.0.1:8080 <pi-user>@<pi-host>
 ```
-If `make reauth` says the port is in use, the clock is already waiting for a login. Skip that command and just open the address.
+If `make reauth` prints a port other than 8080, use that port in both the `ssh` command and the address.
 
 #### Hosting your own page
 In your fork, go to **Settings → Pages** and deploy from the `main` branch's `/docs` folder. Add the page's address as a Redirect URI in your Spotify app, and to `config/display_settings.json`:

@@ -225,6 +225,27 @@ def test_idle_connection_does_not_block_a_login(server):
         assert get(server.port, "/", host="127.0.0.1:8080")[0].status == 302
 
 
+def test_uses_the_next_port_when_one_is_taken(monkeypatch):
+    with socket.create_server(("0.0.0.0", 0)) as taken:
+        port = taken.getsockname()[1]
+        monkeypatch.setattr(spotify_reauth, "PORT", port)
+        server = LoginServer("Me")
+        try:
+            assert port < server.port < port + spotify_reauth.PORTS_TO_TRY
+            assert server.url() == f"http://192.168.1.50:{server.port}/"
+            assert get(server.port, "/", host=f"192.168.1.50:{server.port}")[0].status == 302
+        finally:
+            server.stop()
+
+
+def test_gives_up_when_every_port_is_taken(monkeypatch):
+    with socket.create_server(("0.0.0.0", 0)) as taken:
+        monkeypatch.setattr(spotify_reauth, "PORT", taken.getsockname()[1])
+        monkeypatch.setattr(spotify_reauth, "PORTS_TO_TRY", 1)
+        with pytest.raises(OSError):
+            LoginServer("Me")
+
+
 def test_second_user_has_their_own_token(spotify):
     server = LoginServer("You", main_user=False)
     try:
