@@ -674,6 +674,15 @@ def test_address_shows_for_two_minutes(plugged_in, monkeypatch):
     assert clock.address.seconds_left() == float("inf")
 
 
+def test_time_correction_while_drawing_does_not_put_the_clock_ahead(plugged_in, monkeypatch):
+    clock = plugged_in()
+    real_time, correction = time.time, [0]
+    monkeypatch.setattr("lib.clock.time", lambda: real_time() + correction[0])
+    clock.display.show.side_effect = lambda image: correction.__setitem__(0, 270)
+    clock.day()
+    assert 0 <= clock.time_elapsed < 60
+
+
 def test_address_does_not_show_after_a_mere_restart(plugged_in, uptime):
     uptime(3600)
     assert plugged_in().address.find() == []

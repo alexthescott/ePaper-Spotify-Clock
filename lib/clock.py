@@ -1,7 +1,7 @@
 import os
 import threading
 from datetime import date, time as datetime_time, timedelta, datetime as dt
-from time import time, sleep
+from time import monotonic, time, sleep
 from typing import List, Optional
 
 from lib.album_art import AlbumArt
@@ -257,7 +257,7 @@ class Clock:
 
     def day(self) -> None:
         """One full refresh, then two minutes of changing just the time."""
-        start = time()
+        start = monotonic()  # the Pi corrects its time soon after it's plugged in, maybe during this refresh
         self.image_obj.clear_image()
         self.refresh_weather()
         # The refresh takes a few seconds, so show the time it will be by then
@@ -269,7 +269,7 @@ class Clock:
         self.address.was_drawn(bool(addresses))
         self.last_full_refresh = time()
         self.songs.restart()
-        self.time_elapsed = time() - start
+        self.time_elapsed = monotonic() - start
         logger.info("\t%.2f\tseconds per loop", self.time_elapsed)
         self._wait_for_next_refresh(time_str)
 
