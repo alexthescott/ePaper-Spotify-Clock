@@ -156,6 +156,7 @@ def simulate(monkeypatch):
             clock.weather_info = (70, 75, 60)
         monkeypatch.setattr("lib.clock.dt", SimpleNamespace(now=lambda: now[0]))
         monkeypatch.setattr("lib.clock.time", lambda: now[0].timestamp())
+        monkeypatch.setattr("lib.clock.monotonic", lambda: now[0].timestamp())
         monkeypatch.setattr("lib.spotify_user.time.time", lambda: now[0].timestamp())
         monkeypatch.setattr(user.login, "keep_fresh", lambda: None)
         user.login.sp.currently_playing.side_effect = fetch

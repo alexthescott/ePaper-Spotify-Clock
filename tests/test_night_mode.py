@@ -67,6 +67,7 @@ def evening(monkeypatch):
         fake_dt = SimpleNamespace(now=lambda: now[0], combine=datetime.combine)
         monkeypatch.setattr("lib.clock.dt", fake_dt)
         monkeypatch.setattr("lib.clock.time", lambda: now[0].timestamp())
+        monkeypatch.setattr("lib.clock.monotonic", lambda: now[0].timestamp())
         monkeypatch.setattr("lib.clock.sleep", pause)
         monkeypatch.setattr("lib.spotify_user.time.time", lambda: now[0].timestamp())
         monkeypatch.setattr("lib.logins.LoginServer", MagicMock())
