@@ -4,10 +4,10 @@ from unittest.mock import MagicMock
 
 import pytest
 import requests
-from PIL import Image, ImageFont
+from PIL import Image, ImageFont, ImageOps
 
 from lib.album_art import AlbumArt
-from lib.draw import Draw
+from lib.draw import MUSIC_ICONS, Draw
 from lib.text_layout import drawable, pixel_font, text_width, wrap_text
 
 FONT = "ePaperFonts/Nintendo-DS-BIOS.ttf"
@@ -126,3 +126,11 @@ def test_every_name_on_the_screen_is_drawable(draw):
         draw.detailed_weather_album_name(name)
         return draw.get_image_obj().tobytes()
     assert screen("So\u0338ng\ua411") == screen("Song")
+
+
+@pytest.mark.parametrize("name", MUSIC_ICONS)
+def test_music_icons_share_one_size_and_position(name):
+    """They're all pasted by the top left corner, so the margins have to match too."""
+    icon = Image.open(f"Icons/music_context/{name}.png").convert("L")
+    assert icon.size == (22, 22)
+    assert ImageOps.invert(icon).getbbox() == (3, 3, 19, 19)
