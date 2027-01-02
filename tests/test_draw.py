@@ -1,5 +1,7 @@
 import io
 import unicodedata
+from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -134,3 +136,30 @@ def test_music_icons_share_one_size_and_position(name):
     icon = Image.open(f"Icons/music_context/{name}.png").convert("L")
     assert icon.size == (22, 22)
     assert ImageOps.invert(icon).getbbox() == (3, 3, 19, 19)
+
+
+@pytest.mark.parametrize("on_right", [True, False])
+@pytest.mark.parametrize("days_left", [None, 14, 9, 0])
+@pytest.mark.parametrize("temperatures", [None, (64, 71, 55), (104, 108, -10), (-10, -8, -15)])
+@pytest.mark.parametrize("before, after, is_24_hour", [("9:59pm", "10:00pm", False), ("2:15pm", "2:16pm", False), ("9:59", "10:00", True), ("19:59", "20:00", True)])
+def test_nothing_in_the_bar_touches(draw, monkeypatch, on_right, days_left, temperatures, before, after, is_24_hour):
+    """Even once the time has grown, and with a login warning in the date's place."""
+    draw.ds = SimpleNamespace(**{**vars(draw.ds), "time_on_right": on_right, "twenty_four_hour_clock": is_24_hour})
+    monkeypatch.setattr("lib.draw.dt", SimpleNamespace(now=lambda: datetime(2026, 11, 30)))  # as wide as dates get
+    spots = []
+    text = draw.image_draw.text
+    draw.image_draw.text = lambda position, *args, **kwargs: (spots.append((position, args[0], kwargs["font"])), text(position, *args, **kwargs))
+    draw.draw_date_time_temp(temperatures, before, days_left)
+    middle = [(x, x + font.getlength(words)) for (x, _), words, font in spots if words in ("Mon", "Nov 30") or "REAUTH" in words]
+    assert len(middle) == (2 if days_left is None else 3)
+    left, right = draw._bar_middle(draw._temperatures_width(temperatures), max(map(draw._time_width, (before, after))))
+    assert all(left + 8 <= start and end <= right - 8 for start, end in middle)
+
+
+def test_temperature_is_centered_beside_the_high_and_low(draw):
+    draw._draw_temperatures(10, (88, 88, 88))
+    ink = ImageOps.invert(draw.get_image_obj().convert("L"))
+    now_end = 10 + int(draw.image_draw.textlength("88", font=draw.DSfnt64))
+    _, now_top, _, now_bottom = ink.crop((0, 0, now_end, 300)).getbbox()
+    _, high_top, _, low_bottom = ink.crop((now_end + 20, 0, 400, 300)).getbbox()
+    assert now_top - high_top == low_bottom - now_bottom > 0

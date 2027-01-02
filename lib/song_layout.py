@@ -12,6 +12,8 @@ LINE_SPACING = {LARGE: 43, MEDIUM: 26, SMALL: 12}
 SIZES = ((LARGE, LARGE), (LARGE, MEDIUM), (MEDIUM, LARGE), (MEDIUM, MEDIUM),
          (LARGE, SMALL), (MEDIUM, SMALL), (SMALL, MEDIUM), (SMALL, SMALL))
 
+SPACE_ABOVE_TITLE = {LARGE: 0, MEDIUM: 6, SMALL: 5}  # so that it isn't crowded by the name; large letters have their own
+
 MIN_GAP = 4  # empty pixels between the title and the artists
 MAX_TITLE_LINES_WHEN_CUT = 8
 
@@ -79,7 +81,7 @@ def _total_width(text: str, size: int) -> int:
 
 
 def _from_top(lines: List[str], size: int, top: int) -> Block:
-    return Block(lines, size, top + 5 if size == SMALL else top)
+    return Block(lines, size, top + SPACE_ABOVE_TITLE[size])
 
 
 def _from_bottom(lines: List[str], size: int, bottom: int) -> Block:

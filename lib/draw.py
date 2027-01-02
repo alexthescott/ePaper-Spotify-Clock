@@ -18,7 +18,10 @@ BLACK, WHITE = 0, 255
 DARK_GRAY = 32  # prints as black on the display, and a little softer in saved images
 
 BAR_Y = 224  # where the bottom bar starts
-BAR_HEIGHT = 74
+BAR_BASELINE = 289  # the time, the date and the low stand on this line
+BAR_ROW = 24  # from one of its small lines of text to the next
+BAR_MARGIN = 5  # kept empty at the right edge
+BAR_LEFT = 10
 LEFT_CENTER, RIGHT_CENTER = 99, 301  # of each half of the screen
 
 ALBUM_NAME_WIDTH = 126
@@ -51,6 +54,7 @@ class Draw:
 
     def _load_resources(self) -> None:
         self.DSfnt16, self.DSfnt32, self.DSfnt64 = (pixel_font("DS", size) for size in (16, 32, 64))
+        self.time_font = pixel_font("DS", 80)
         self.helveti32 = pixel_font("Habbo", 32)
         self.music_icons = {name: Image.open(f"Icons/music_context/{name}.png") for name in MUSIC_ICONS}
         self.weather_icon_dict = {name: Image.open(f"Icons/weather/{name}.png") for name in WEATHER_ICONS}
@@ -156,69 +160,75 @@ class Draw:
     def draw_date_time_temp(self, temperatures: Optional[tuple], time_str: str, reauth_days_left: Optional[int] = None) -> None:
         """
         Draws the time and the temperature at either end of the bottom bar, and
-        the date between them. When reauth_days_left is given, a warning that the
-        Spotify login is about to expire shares the date's place.
+        the weekday above the date between them. When reauth_days_left is given, a
+        warning that the Spotify login is about to expire goes above those.
         """
         self.time_str = time_str
-        time_width = self._time_width(time_str)
-        y = HEIGHT - BAR_HEIGHT // 2 - self.DSfnt64.size / 1.3 // 2
-        now, high, low = temperatures or (0, 0, 0)
+        temperatures_width = self._temperatures_width(temperatures)
+        self._draw_time(time_str, BLACK)
+        self._draw_temperatures(BAR_LEFT if self.ds.time_on_right else WIDTH - BAR_MARGIN - temperatures_width, temperatures)
 
-        left_x = 10
+        center_x = int(sum(self._bar_middle(temperatures_width, self._time_width(time_str))) // 2)
+        today = dt.now()
+        self._draw_centered_on_line(today.strftime("%a"), center_x, BAR_BASELINE - BAR_ROW, self.DSfnt32, BLACK)
+        self._draw_centered_on_line(today.strftime("%b %-d"), center_x, BAR_BASELINE, self.DSfnt32, BLACK)
+        if reauth_days_left is not None:
+            self._draw_reauth_banner(reauth_days_left, center_x)
+
+    def _bar_middle(self, temperatures_width: float, time_width: float) -> Tuple[float, float]:
+        """Where the space between the temperatures and a time this wide starts and ends."""
         if self.ds.time_on_right:
-            right_x = WIDTH - time_width - 5
-            self._draw_temperatures((left_x, y), temperatures)
-            self._draw_time((right_x, y), time_str, BLACK)
-        else:
-            forecast_width = max(text_width(self.DSfnt32, str(high)), text_width(self.DSfnt32, str(low)))
-            right_x = WIDTH - (self.image_draw.textlength(str(now), font=self.DSfnt64) + 32 + forecast_width)
-            self._draw_time((left_x, y), time_str, BLACK)
-            self._draw_temperatures((right_x, y), temperatures)
+            return BAR_LEFT + temperatures_width, WIDTH - BAR_MARGIN - time_width
+        return BAR_LEFT + time_width, WIDTH - BAR_MARGIN - temperatures_width
 
-        center_x = left_x + time_width + (right_x - left_x - time_width) // 2
-        date_str = dt.now().strftime("%a, %b %-d")
-        date_y = 239 + self.DSfnt32.size / 1.3
-        if reauth_days_left is None:
-            self.draw_centered(date_str, center_x, date_y, self.DSfnt32)
-        else:
-            self._draw_reauth_banner(reauth_days_left, date_str, center_x, date_y)
+    def _draw_reauth_banner(self, days_left: int, center_x: int) -> None:
+        """White on black, hanging from the line at the top of the bar. 0 days means it has expired."""
+        label = f"! REAUTH {days_left}D" if days_left > 0 else "! REAUTH NOW"
+        width = int(self.image_draw.textlength(label, font=self.DSfnt16))
+        left = center_x - width // 2
+        self.image_draw.rectangle((left - 4, BAR_Y, left + width + 2, BAR_Y + 18), fill=BLACK)
+        self._draw_centered_on_line(label, center_x, BAR_Y + 16, self.DSfnt16, WHITE)
 
-    def _draw_reauth_banner(self, days_left: int, date_str: str, center_x: float, y: float) -> None:
-        """White on black where the date normally is, with the date moved up. 0 days means it has expired."""
-        label = f"! REAUTH {days_left}D" if days_left > 0 else "! REAUTH NEEDED"
-        width, height = self.image_draw.textlength(label, font=self.DSfnt32), self.DSfnt32.size / 1.3
-        x = center_x - width // 2
-        self.image_draw.rectangle([x - 5, y - 3, x + width + 5, y + height + 3], fill=BLACK)
-        self.image_draw.text((x, y), label, font=self.DSfnt32, fill=WHITE)
-        self.draw_centered(date_str, center_x, y - 7 - height, self.DSfnt32)
+    def _draw_centered_on_line(self, text: str, center_x: int, baseline: int, font: ImageFont.FreeTypeFont, fill: int) -> None:
+        width = int(self.image_draw.textlength(text, font=font))
+        self._draw_on_line((center_x - width // 2, baseline), text, font, fill)
 
-    def _draw_temperatures(self, position: Position, temperatures: Optional[tuple]) -> None:
+    def _draw_on_line(self, position: Position, text: str, font: ImageFont.FreeTypeFont, fill: int) -> None:
+        """Draws text whose digits and capitals stand on the line at position."""
+        x, baseline = position
+        self.image_draw.text((x, baseline - font.getbbox("0")[3]), text, font=font, fill=fill)
+
+    def _temperatures_width(self, temperatures: Optional[tuple]) -> float:
+        now, high, low = map(str, temperatures or ("NA", "NA", "NA"))
+        unit = self._unit() if temperatures else ""
+        return (self.image_draw.textlength(now, font=self.DSfnt64) + self.image_draw.textlength(unit, font=self.DSfnt32) + 5
+                + max(text_width(self.DSfnt32, high), text_width(self.DSfnt32, low)))
+
+    def _draw_temperatures(self, x: float, temperatures: Optional[tuple]) -> None:
         """The temperature now, with the coming days' high above their low beside it."""
         now, high, low = map(str, temperatures or ("NA", "NA", "NA"))
-        unit = self._unit() if temperatures and now else ""
-        x, y = position
-        now_width = self.image_draw.textlength(now, font=self.DSfnt64)
-        self.image_draw.text((x, y), now, font=self.DSfnt64)
-        self.image_draw.text((x + now_width, 245), unit, font=self.DSfnt32)
-
-        high_width, low_width = text_width(self.DSfnt32, high), text_width(self.DSfnt32, low)
-        right = x + now_width + 18 + max(high_width, low_width)
-        if "-" in high + low:
-            right -= 5
-        for text, width, row_y in ((high, high_width, 242), (low, low_width, 266)):
-            self.image_draw.text((right - width, row_y), text, font=self.DSfnt32, fill=self._soft_black())
-            self.image_draw.text((right + 2, row_y + 2), unit, font=self.DSfnt16, fill=self._soft_black())
+        baseline = BAR_BASELINE - 3  # halfway between the top of the high and the bottom of the low
+        self._draw_on_line((x, baseline), now, self.DSfnt64, BLACK)
+        if temperatures:
+            unit_x = x + self.image_draw.textlength(now, font=self.DSfnt64)
+            self._draw_on_line((unit_x, baseline - 18), self._unit(), self.DSfnt32, BLACK)
+        right = x + self._temperatures_width(temperatures)
+        for text, baseline in ((high, BAR_BASELINE - BAR_ROW), (low, BAR_BASELINE)):
+            self._draw_on_line((right - text_width(self.DSfnt32, text), baseline), text, self.DSfnt32, self._soft_black())
 
     def _time_width(self, time_str: str) -> float:
         digits, am_pm = split_am_pm(time_str)
-        return self.image_draw.textlength(digits, font=self.DSfnt64) + self.image_draw.textlength(am_pm, font=self.DSfnt32)
+        return self.image_draw.textlength(digits, font=self.time_font) + self.image_draw.textlength(am_pm, font=self.DSfnt32)
 
-    def _draw_time(self, position: Position, time_str: str, ink: int) -> None:
+    def _time_x(self, width: float) -> float:
+        return WIDTH - width - BAR_MARGIN if self.ds.time_on_right else BAR_LEFT
+
+    def _draw_time(self, time_str: str, ink: int) -> None:
         digits, am_pm = split_am_pm(time_str)
-        x, y = position
-        self.image_draw.text((x, y), digits, font=self.DSfnt64, fill=ink)
-        am_pm_x = x + self.image_draw.textlength(digits, font=self.DSfnt64)
-        self.image_draw.text((am_pm_x, y + 22), am_pm, font=self.DSfnt32, fill=ink)
+        x = self._time_x(self._time_width(time_str))
+        self._draw_on_line((x, BAR_BASELINE), digits, self.time_font, ink)
+        am_pm_x = x + self.image_draw.textlength(digits, font=self.time_font)
+        self._draw_on_line((am_pm_x, BAR_BASELINE), am_pm, self.DSfnt32, ink)
 
     def replace_time(self, time_str: str, dark_mode: bool) -> None:
         """
@@ -226,14 +236,12 @@ class Draw:
         Only pure black and white, which is all a partial update can show.
         """
         ink, paper = (WHITE, BLACK) if dark_mode else (BLACK, WHITE)
-        width, height = self._time_width(time_str), self.DSfnt64.size / 1.3
-        widest = max(self._time_width(self.time_str), width)  # as when 12:59 becomes 1:00
+        widest = max(self._time_width(self.time_str), self._time_width(time_str))  # as when 12:59 becomes 1:00
         self.time_str = time_str
 
-        y = HEIGHT - BAR_HEIGHT // 2 - height // 2  # as in draw_date_time_temp
-        left, x = (WIDTH - widest - 5, WIDTH - width - 5) if self.ds.time_on_right else (10, 10)
-        self.image_draw.rectangle((left, y, left + widest, y + height), fill=paper)
-        self._draw_time((x, y), time_str, ink)
+        left, (_, top, _, bottom) = self._time_x(widest), self.time_font.getbbox("0")
+        self.image_draw.rectangle((left, BAR_BASELINE - (bottom - top), left + widest - 1, BAR_BASELINE + 2), fill=paper)
+        self._draw_time(time_str, ink)
 
     # ---- Logging back in -------------------------------------------------------------------------
     def _draw_login_heading(self, name: str, on_right: bool, status: str) -> int:

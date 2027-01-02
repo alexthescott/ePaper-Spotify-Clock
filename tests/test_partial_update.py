@@ -46,7 +46,7 @@ def test_new_time_matches_a_full_redraw(before, after, dark, on_right):
 
     # The date is centered between its neighbours, so it shifts when the time's
     # width changes, but only on the next full refresh. Compare the time alone.
-    box = (264, 228, 400, 300) if on_right else (0, 228, 136, 300)
+    box = (247, 228, 400, 300) if on_right else (0, 228, 158, 300)
     assert ImageChops.difference(ticked.get_image_obj().crop(box), redrawn.get_image_obj().crop(box)).getbbox() is None
 
     changed = ImageChops.difference(ticked.get_image_obj(), original).getbbox()
@@ -64,7 +64,7 @@ def test_grays_are_never_driven(panel, monkeypatch):
     old, new = panel.memory[0x26], panel.memory[0x24]
     assert old == to_plane(before) and new == to_plane(clock.image_obj.get_image_obj())
     driven = [(i % 50 * 8, i // 50) for i in range(len(old)) if old[i] != new[i]]
-    assert driven and all(x >= 264 and y >= 228 for x, y in driven)
+    assert driven and all(x >= 240 and y >= 228 for x, y in driven)
     panel.TurnOnDisplay_Partial.assert_called_once()
     panel.sleep.assert_called_once()
 
